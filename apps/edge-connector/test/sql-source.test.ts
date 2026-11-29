@@ -151,6 +151,26 @@ describe('runner', () => {
     assert.ok(closed);
   });
 
+  it('honors a source retry cap across a prolonged failure', async () => {
+    const controller = new AbortController();
+    const delays: number[] = [];
+    const source = {
+      name: 'offline-cloud',
+      pollIntervalSec: 5,
+      maxRetryMs: 5000,
+      async tick(): Promise<void> { throw new Error('cloud down'); },
+      async close(): Promise<void> {},
+    };
+    await runSources([source], controller.signal, silentLog, {
+      random: () => 1,
+      sleepFn: async (ms) => {
+        delays.push(ms);
+        if (delays.length === 5) controller.abort();
+      },
+    });
+    assert.deepEqual(delays, [1000, 2000, 4000, 5000, 5000]);
+  });
+
   it('lets the in-flight tick finish after abort', async () => {
     const controller = new AbortController();
     let finished = false;
