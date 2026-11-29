@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { loadEnv, resetEnvCacheForTests } from '../src/config/env';
 
 const MANAGED_KEYS = [
@@ -18,6 +19,7 @@ const MANAGED_KEYS = [
   'REDIS_URL',
   'RATE_LIMIT_ENABLED',
   'DATABASE_URL',
+  'MIGRATION_DATABASE_URL',
   'POSTGRES_PASSWORD',
   'APP_BASE_URL',
   'CORS_ORIGINS',
@@ -151,6 +153,8 @@ describe('loadEnv notification provider validation', () => {
     ['CREDENTIAL_HMAC_KEY', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'],
     ['DEVICE_SECRET_ENC_KEY', Buffer.alloc(32).toString('base64')],
     ['DATABASE_URL', 'https://db.invalid/database'],
+    ['MIGRATION_DATABASE_URL', 'postgresql://societyos:societyos@postgres:5432/db'],
+    ['MIGRATION_DATABASE_URL', 'https://db.invalid/database'],
     ['MQTT_URL', 'mqtt://user:replace-with-a-password@broker.invalid:1883'],
     ['MQTT_URL', 'mqtt://broker.invalid:1883'],
     ['STRIPE_SECRET_KEY', 'replace-with-a-provider-key'],
@@ -158,6 +162,58 @@ describe('loadEnv notification provider validation', () => {
     useProduction();
     process.env[key] = value;
     expect(() => loadEnv()).toThrow(key);
+  });
+
+  describe('MIGRATION_DATABASE_URL', () => {
+    const ownerUrl = 'postgresql://societyos:fixture-owner-password@postgres:5432/db';
+    const appUrl = 'postgresql://societyos_app:fixture-app-password@postgres:5432/db';
+    let warn: jest.SpyInstance;
+
+    beforeEach(() => {
+      warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => warn.mockRestore());
+
+    const rlsWarnings = () => warn.mock.calls.filter(([message]) => String(message).includes('Row-level security'));
+
+    it('falls back to DATABASE_URL when unset', () => {
+      process.env.DATABASE_URL = appUrl;
+      expect(loadEnv()).toMatchObject({ databaseUrl: appUrl, migrationDatabaseUrl: appUrl });
+    });
+
+    it('keeps existing production deployments starting without it, with a warning', () => {
+      useProduction();
+      expect(loadEnv().migrationDatabaseUrl).toBe(process.env.DATABASE_URL);
+      expect(rlsWarnings()).toHaveLength(1);
+    });
+
+    it('accepts a separate owner role for the same database without warning', () => {
+      useProduction();
+      process.env.DATABASE_URL = appUrl;
+      process.env.MIGRATION_DATABASE_URL = ` ${ownerUrl} `;
+      expect(loadEnv()).toMatchObject({ databaseUrl: appUrl, migrationDatabaseUrl: ownerUrl });
+      expect(rlsWarnings()).toHaveLength(0);
+    });
+
+    it('warns in production when both URLs use the same role', () => {
+      useProduction();
+      process.env.DATABASE_URL = ownerUrl;
+      process.env.MIGRATION_DATABASE_URL = ownerUrl;
+      loadEnv();
+      expect(rlsWarnings()).toHaveLength(1);
+    });
+
+    it.each([
+      ['another host', 'postgresql://societyos:fixture-owner-password@other:5432/db'],
+      ['another database', 'postgresql://societyos:fixture-owner-password@postgres:5432/other'],
+      ['another schema', 'postgresql://societyos:fixture-owner-password@postgres:5432/db?schema=tenant'],
+    ])('rejects an owner URL for %s in production', (_label, url) => {
+      useProduction();
+      process.env.DATABASE_URL = appUrl;
+      process.env.MIGRATION_DATABASE_URL = url;
+      expect(() => loadEnv()).toThrow('MIGRATION_DATABASE_URL must point at the same database');
+    });
   });
 
   it('rejects the unauthenticated development Redis URL in production', () => {

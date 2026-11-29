@@ -270,13 +270,24 @@ export function loadEnv(): AppEnv {
     if (process.env.POSTGRES_PASSWORD?.trim() === 'societyos') {
       fail('POSTGRES_PASSWORD still contains the development password');
     }
-    validateConnection('DATABASE_URL', databaseUrl, ['postgresql:', 'postgres:']);
-    validateConnection('MIGRATION_DATABASE_URL', configuredMigrationDatabaseUrl, ['postgresql:', 'postgres:']);
-    if (!configuredMigrationDatabaseUrl) {
+    const app = validateConnection('DATABASE_URL', databaseUrl, ['postgresql:', 'postgres:']);
+    const owner = validateConnection('MIGRATION_DATABASE_URL', configuredMigrationDatabaseUrl, ['postgresql:', 'postgres:']);
+    if (!owner) {
       logger.warn(
-        'MIGRATION_DATABASE_URL is not set; falling back to DATABASE_URL for migrations. ' +
-          'PostgreSQL Row-Level Security is not enforced when DATABASE_URL connects as the table owner.',
+        'MIGRATION_DATABASE_URL is not set, so migrations and the API share DATABASE_URL. Row-level ' +
+          'security is not enforced while DATABASE_URL connects as the table owner (docs/RLS.md).',
       );
+    } else if (app) {
+      const target = (url: URL) => `${url.host}${url.pathname}?schema=${url.searchParams.get('schema') ?? 'public'}`;
+      if (target(owner) !== target(app)) {
+        fail('MIGRATION_DATABASE_URL must point at the same database and schema as DATABASE_URL');
+      }
+      if (decodeURIComponent(owner.username) === decodeURIComponent(app.username)) {
+        logger.warn(
+          'DATABASE_URL and MIGRATION_DATABASE_URL use the same role. Row-level security is not enforced ' +
+            'until DATABASE_URL connects as the non-owner app role (docs/RLS.md).',
+        );
+      }
     }
     validateConnection('REDIS_URL', redisUrl, ['redis:', 'rediss:']);
     const broker = validateConnection('MQTT_URL', mqttUrl, ['mqtt:', 'mqtts:']);
