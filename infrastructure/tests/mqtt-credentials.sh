@@ -12,20 +12,29 @@ cat > "$fixture/bin/docker" <<'DOCKER'
 #!/bin/sh
 set -eu
 [ "${MOCK_DOCKER_SUCCESS:-}" = yes ] || exit 99
-for arg; do
-  case "$arg" in
+while [ "$#" -gt 0 ]; do
+  case "$1" in
     *fixture-secret*) echo 'Credential passed as a Docker argument' >&2; exit 1 ;;
-    *:/mosquitto/config) staging="${arg%:/mosquitto/config}" ;;
+    *:/broker-config) directory="${1%:/broker-config}" ;;
+    -c) command="$2"; shift ;;
   esac
+  shift
 done
-expected=$(printf '%s\n' 'societyos-api:fixture-secret-api' 'device-fixture-device:fixture-secret-device')
-[ "$(cat)" = "$expected" ]
-printf 'hashed fixture\n' > "$staging/passwd"
-if [ "${MOCK_CONCURRENT_WRITER:-}" = yes ]; then
-  printf 'concurrent password file\n' > "$staging/../passwd"
-fi
+MOCK_BROKER_DIRECTORY="$directory" sh -c "$command" sh "$directory" "${directory%/*}"
 DOCKER
-chmod +x "$fixture/bin/docker"
+cat > "$fixture/bin/mosquitto_passwd" <<'PASSWD'
+#!/bin/sh
+set -eu
+[ "$#" -eq 2 ] && [ "$1" = -U ]
+expected=$(printf '%s\n' 'societyos-api:fixture-secret-api' 'device-fixture-device:fixture-secret-device')
+[ "$(cat "$2")" = "$expected" ]
+printf 'hashed fixture\n' > "$2"
+if [ "${MOCK_CONCURRENT_WRITER:-}" = yes ]; then
+  printf 'concurrent password file\n' > "$MOCK_BROKER_DIRECTORY/passwd"
+fi
+PASSWD
+printf '#!/bin/sh\nexit 0\n' > "$fixture/bin/chown"
+chmod +x "$fixture/bin/docker" "$fixture/bin/mosquitto_passwd" "$fixture/bin/chown"
 export PATH="$fixture/bin:$PATH"
 
 failed=0

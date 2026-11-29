@@ -93,26 +93,26 @@ chmod 600 "$staging/acl"
 } | (
   unset MQTT_API_PASSWORD MQTT_DEVICE_PASSWORD
   docker run --rm -i \
-    -v "$staging:/mosquitto/config" \
+    -v "$DIR:/broker-config" \
     eclipse-mosquitto:2.1.2-alpine \
     sh -c '
       set -e
       umask 077
-      credentials=$(mktemp /dev/shm/mqtt-credentials.XXXXXX)
+      staging="$1/.mqtt-credentials"
+      credentials=$(mktemp "$2/mqtt-credentials.XXXXXX")
       trap '\''rm -f "$credentials"'\'' EXIT
       cat > "$credentials"
       mosquitto_passwd -U "$credentials"
-      cat "$credentials" > /mosquitto/config/passwd
-      chown mosquitto:mosquitto /mosquitto/config/passwd /mosquitto/config/acl
-      chmod 600 /mosquitto/config/passwd /mosquitto/config/acl
-    '
+      cat "$credentials" > "$staging/passwd"
+      chown mosquitto:mosquitto "$staging/passwd" "$staging/acl"
+      chmod 600 "$staging/passwd" "$staging/acl"
+      ln "$staging/acl" "$1/"
+      if ! ln "$staging/passwd" "$1/"; then
+        if [ "$staging/acl" -ef "$1/acl" ]; then rm -f "$1/acl"; fi
+        echo "Could not publish broker credentials without replacing an existing file" >&2
+        exit 1
+      fi
+    ' sh /broker-config /dev/shm
 )
-
-ln "$staging/acl" "$DIR/"
-if ! ln "$staging/passwd" "$DIR/"; then
-  if [ "$staging/acl" -ef "$DIR/acl" ]; then rm -f "$DIR/acl"; fi
-  echo 'Could not publish broker credentials without replacing an existing file' >&2
-  exit 1
-fi
 
 echo "Wrote $DIR/passwd and $DIR/acl. Keep both files private and out of git."
