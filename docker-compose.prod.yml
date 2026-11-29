@@ -43,12 +43,17 @@ services:
     command:
       - sh
       - -c
-      - >-
-        REDIS_PASSWORD="$$(cat /run/secrets/redis_password)" &&
-        { [ -n "$$REDIS_PASSWORD" ] || { echo "redis_password secret is empty" >&2; exit 1; }; } &&
-        exec docker-entrypoint.sh redis-server --appendonly yes
-        --maxmemory 256mb --maxmemory-policy allkeys-lru
-        --requirepass "$$REDIS_PASSWORD"
+      - |-
+        password="$$(cat /run/secrets/redis_password)" || exit 1
+        case "$$password" in
+          ''|*"$$(printf '\r')"*|*'
+        '*) echo "redis_password must contain a single nonempty line" >&2; exit 1 ;;
+        esac
+        escaped="$$(printf '%s' "$$password" | sed 's/[\\"]/\\&/g')" || exit 1
+        exec docker-entrypoint.sh redis-server - --appendonly yes \
+          --maxmemory 256mb --maxmemory-policy allkeys-lru <<EOF
+        requirepass "$$escaped"
+        EOF
     volumes:
       - redis_data:/data
     security_opt: ["no-new-privileges:true"]
@@ -83,10 +88,14 @@ services:
       - mosquitto_data:/mosquitto/data
     healthcheck:
       test:
-        [
-          "CMD-SHELL",
-          "mosquitto_pub -h 127.0.0.1 -p 1883 -u $$MQTT_USERNAME -P $$MQTT_PASSWORD -t society/healthcheck -m ok",
-        ]
+        - CMD-SHELL
+        - |-
+          set -eu
+          umask 077
+          options="$$(mktemp /dev/shm/mosquitto-health.XXXXXX)"
+          trap 'rm -f "$$options"' EXIT
+          printf '%s\n' "-u $$MQTT_USERNAME" "-P $$MQTT_PASSWORD" > "$$options"
+          mosquitto_pub -o "$$options" -h 127.0.0.1 -p 1883 -t society/healthcheck -m ok
       interval: 10s
       timeout: 5s
       retries: 10
