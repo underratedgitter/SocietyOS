@@ -126,7 +126,7 @@ Set outside `.env.production`:
 | Variable | Where | Purpose |
 | --- | --- | --- |
 | `API_INTERNAL_URL` | web image build arg (compose sets `http://api:4000`) | Target of the Next.js `/api/v1` rewrite. Baked in at build time; changing it at runtime has no effect |
-| `NGINX_HTTP_BIND` | shell or `./.env` when running compose | Host bind for Nginx, default `80`. Use `127.0.0.1:80` when the TLS terminator runs on the same host |
+| `NGINX_HTTP_BIND` | shell or `./.env` when running compose | Host bind for Nginx, default `127.0.0.1:80`. Use a firewalled private bind for an external TLS terminator |
 
 ## 2. Generate broker credentials
 
@@ -196,12 +196,9 @@ port 80:
 Keep `WEB_URL` set to the public `https://` origin. Secure cookies are enabled
 by default in production; the browser sees only the TLS origin, so they work.
 
-When the terminator runs on the same host, bind Nginx to loopback so plaintext
-`:80` is not reachable from the internet:
-
-```bash
-echo 'NGINX_HTTP_BIND=127.0.0.1:80' >> .env   # compose interpolation file
-```
+The default Nginx host bind is `127.0.0.1:80`. A terminator on the same host
+can use it directly. For an external terminator, set `NGINX_HTTP_BIND` to
+the host’s private IP and port and restrict ingress to the terminator’s addresses.
 
 ### Client IPs behind the terminator
 

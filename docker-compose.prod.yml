@@ -156,10 +156,10 @@ services:
   nginx:
     image: nginx:1.30.6-alpine3.24
     restart: unless-stopped
-    # Set NGINX_HTTP_BIND=127.0.0.1:80 (shell or ./.env) when the TLS
-    # terminator runs on this host, so plaintext :80 is not internet-facing.
+    # Local TLS terminators can use the default loopback bind. An external
+    # terminator needs a private bind and ingress restricted to its addresses.
     ports:
-      - "${NGINX_HTTP_BIND:-80}:80"
+      - "${NGINX_HTTP_BIND:-127.0.0.1:80}:80"
     security_opt: ["no-new-privileges:true"]
     logging: *default-logging
     deploy:
