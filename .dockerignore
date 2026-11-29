@@ -17,6 +17,7 @@ node_modules
 infrastructure/docker/mosquitto/passwd
 infrastructure/docker/mosquitto/acl
 infrastructure/docker/redis/password
+apps/api/prisma/seed.ts
 docs/requirements/*.pdf
 *.pdf
 # Database dumps written by backup-postgres.sh default to ./backups.

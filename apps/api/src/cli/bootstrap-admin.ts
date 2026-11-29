@@ -7,10 +7,10 @@
  * The account is created with mustChangePassword=true and a one-time password
  * printed to stdout. Existing users are never modified by this command.
  */
-import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { randomBytes } from 'crypto';
+import { getEnv } from '../config';
 
 function argument(name: string): string | undefined {
   const index = process.argv.indexOf(`--${name}`);
@@ -32,11 +32,8 @@ async function main(): Promise<void> {
   if (name.length < 2 || name.length > 120) {
     throw new Error('Provide a --name between 2 and 120 characters (or BOOTSTRAP_ADMIN_NAME)');
   }
-  if (!process.env.DATABASE_URL) {
-    throw new Error('DATABASE_URL is required');
-  }
-
-  const prisma = new PrismaClient();
+  const { databaseUrl } = getEnv();
+  const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
   try {
     const existing = await prisma.user.findUnique({ where: { email } });
     if (existing) {

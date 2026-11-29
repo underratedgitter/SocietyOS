@@ -4,6 +4,10 @@ import * as bcrypt from 'bcryptjs';
 import { createCipheriv, createHash, createHmac, randomBytes, randomUUID } from 'crypto';
 import { getEnv } from '../src/config';
 
+if (process.env.NODE_ENV === 'production') {
+  throw new Error('Demo seed is disabled in production');
+}
+
 const prisma = new PrismaClient();
 const env = getEnv();
 const DEMO_PASSWORD = 'Society#2026';

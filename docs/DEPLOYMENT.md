@@ -335,4 +335,4 @@ docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml \
 ```
 
 The preview overlay sets `NODE_ENV=development`, lowers the HTTPS-only check and
-mounts `apps/api/src` so the TypeScript seed can run. Never expose it publicly.
+mounts `apps/api/prisma/seed.ts` and `apps/api/src` for the preview seed. Never expose it publicly.
