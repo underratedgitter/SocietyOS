@@ -34,9 +34,8 @@ available. Please give us a reasonable window before publishing details.
 
 ## Supported versions
 
-The project is pre-1.0 and ships from `main`. Security fixes are applied to the
-latest commit and the current pilot deployment; older revisions are not
-maintained. There are no long-term support branches yet.
+Security fixes apply to the current 1.x release line. Older preview revisions
+have no maintenance support.
 
 ## Security model
 
