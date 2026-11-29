@@ -25,7 +25,8 @@ Include:
 
 Do not test against a production deployment, other societies' data, or
 physical gate hardware without written authorization. Use a local or preview
-stack with seeded demo data.
+stack with seeded demo data. Remove tenant records, visitor credentials,
+and biometric identifiers from any attachments before sharing.
 
 We aim to acknowledge a report within two business days, provide an initial
 assessment within five business days, and coordinate disclosure after a fix is

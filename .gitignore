@@ -2,6 +2,7 @@ node_modules/
 dist/
 build/
 .next/
+.expo/
 out/
 coverage/
 test-results/
@@ -10,9 +11,9 @@ blob-report/
 *.log
 .DS_Store
 .env
-.env.local
-.env.production
-.env.*.local
+.env.*
+!.env.example
+!.env.production.example
 infrastructure/docker/mosquitto/passwd
 infrastructure/docker/mosquitto/acl
 infrastructure/docker/redis/password
