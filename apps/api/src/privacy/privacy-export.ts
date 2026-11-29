@@ -9,7 +9,7 @@ export async function exportPersonalData(tx: Prisma.TransactionClient, userId: s
   const [
     memberships, flats, passes, visitorApprovals, notifications, ballots, noticeAcknowledgements,
     biometricConsents, biometricTemplates, biometricIdentities, auditEvents, accessEvents, announcements,
-    tickets, bookings, invoices, expenses, sessions, pushDevices, erasureRequests,
+    tickets, bookings, invoices, expenses, sessions, pushDevices, erasureRequests, linkedIdentities,
   ] = await Promise.all([
     tx.societyMembership.findMany({
       where: { userId, societyId },
@@ -90,6 +90,10 @@ export async function exportPersonalData(tx: Prisma.TransactionClient, userId: s
     tx.erasureRequest.findMany({ where: { userId, societyId }, select: {
       requestedAt: true, eligibleAt: true, approvedAt: true, completedAt: true,
     } }),
+    // Sign-in identities are account-wide, like sessions, so only the user's own export lists them.
+    societyId ? [] : tx.oidcIdentity.findMany({ where: { userId }, select: {
+      issuer: true, subject: true, email: true, createdAt: true,
+    } }),
   ]);
   const registrations = passes.map(({ id, visitor }) => ({ passId: id, ...visitor }));
   return {
@@ -98,6 +102,6 @@ export async function exportPersonalData(tx: Prisma.TransactionClient, userId: s
     visitorsRegistered: registrations, relatives: registrations.filter((visitor) => visitor.category === 'RELATIVE'),
     visitorApprovals, notifications, ballots, consents: { privacyNotice: noticeAcknowledgements,
       biometrics: biometricConsents, enrollments: biometricTemplates }, biometricIdentities, auditEvents, accessEvents,
-    announcements, tickets, bookings, invoices, expenses, sessions, pushDevices, erasureRequests,
+    announcements, tickets, bookings, invoices, expenses, sessions, pushDevices, erasureRequests, linkedIdentities,
   };
 }

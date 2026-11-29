@@ -142,6 +142,9 @@ describe('PrivacyService & DPDP Data Rights (Unit)', () => {
       pushDeviceToken: {
         findMany: jest.fn().mockResolvedValue([]),
       },
+      oidcIdentity: {
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       erasureRequest: {
         findMany: jest.fn().mockResolvedValue([]),
         findUnique: jest.fn().mockResolvedValue(null),
@@ -245,7 +248,11 @@ describe('PrivacyService & DPDP Data Rights (Unit)', () => {
       tx.session.findMany.mockResolvedValue([{ userAgent: 'Chrome', createdAt: new Date(), expiresAt: new Date(), revokedAt: null }]);
       tx.pushDeviceToken.findMany.mockResolvedValue([{ platform: 'expo', deviceName: 'Pixel', createdAt: new Date(), updatedAt: new Date() }]);
 
+      tx.oidcIdentity.findMany.mockResolvedValue([{ issuer: 'https://idp.example.com', subject: 'sub-1', email: 'aarav@example.com', createdAt: new Date() }]);
+
       const exported = await exportPersonalData(tx as unknown as Prisma.TransactionClient, USER_ID);
+      expect(exported.linkedIdentities).toEqual([expect.objectContaining({ issuer: 'https://idp.example.com', subject: 'sub-1' })]);
+      expect(tx.oidcIdentity.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { userId: USER_ID } }));
 
       expect(exported.profile).toMatchObject({ id: USER_ID, name: 'Aarav Patel', email: 'aarav@example.com' });
       expect(exported.profile).not.toHaveProperty('passwordHash');
