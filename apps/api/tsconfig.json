@@ -11,6 +11,7 @@
     "emitDecoratorMetadata": true,
     "experimentalDecorators": true,
     "target": "ES2022",
+    "allowJs": true,
     "incremental": true,
     "strictPropertyInitialization": false,
     "noImplicitAny": false,

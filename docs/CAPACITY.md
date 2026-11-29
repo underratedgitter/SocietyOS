@@ -58,4 +58,28 @@ To isolate the cost of RLS, the same script ran again on an identical fresh stac
 | Kiosk verification | 624.85 ms | 562.66 ms | +62 ms |
 | Resident dashboard reads | 342.54 ms | 348.58 ms | about 0 |
 
-Verification misses the 500 ms limit even without RLS, so RLS is not the main cause. It adds about 60–70 ms to verification and nothing measurable elsewhere. Each verification scenario has only about 20 timed requests, so these p95 values are noisy. The next step is profiling the verification path: query count, credential hashing and MQTT command dispatch. Running each verification in one interactive transaction would also recover most of the RLS overhead. Production capacity still needs a run on the target hardware.
+RLS added about 60–70 ms to verification in these runs. Both verification scenarios exceeded 500 ms with either database role. Each verifier makes about 20 timed requests, so a few slow requests can move the p95 substantially.
+
+## Verification latency profile
+
+An instrumented run of the original API attributed 19,669 of 29,380 active V8 CPU samples (67%) to `bcryptjs`. The concurrent login scenario uses cost-12 password comparisons. The library's async API still computes on the API event loop, where the longest observed delay was 257 ms. Login password comparison took 332 ms at the median and 557 ms at p95. The load scenario uses QR credentials. QR and PIN verification use the same HMAC-SHA256 lookup, which took less than 0.4 ms at p95 for both verifiers in the profiled QR run.
+
+Guard verification authenticates the user's session and tenant membership. Kiosk verification authenticates the device token and gate assignment. Both enter the access engine for rate limiting, idempotency and credential redemption. There are three Redis rate-limit checks on the guard path and two on the kiosk path. The `AccessEvent` provides the durable record for a successful QR decision. Arrival notification enqueueing happens separately after the decision.
+
+An isolated successful QR request under `societyos_app` showed 47 SQL statements for guard verification across nine transactions and 61 for kiosk verification across eleven transactions. These counts include `BEGIN`, the RLS `set_config` call and `COMMIT` for each transaction. Application queries accounted for 20 and 28 statements, respectively. The focused PostgreSQL query plans used existing indexes for the scoped credential and device-link lookups, both under 0.3 ms on the fixture. In the profiled run, the access engine's decision transaction took 57 ms at the median for guard and 73 ms for kiosk. Kiosk command dispatch took 22 ms at the median, of which 0.8 ms was the MQTT QoS 1 broker acknowledgement.
+
+The API now runs login password comparisons on a shared worker thread using the same bcrypt algorithm, stored hashes and dummy hash for unknown accounts. The verification transaction still commits the decision, use count, access event and idempotency result before responding. The kiosk path still persists the signed command and awaits broker acknowledgement.
+
+## Before and after moving bcrypt off the API event loop
+
+On 29 November 2026, both runs used the unchanged `tests/load/preview.js` with k6 1.8.2 on the same MacBook, with matching Compose services and API resource limits. Each run started with freshly seeded PostgreSQL and an empty Redis and confirmed RLS enforcement as `societyos_app`. Profiling instrumentation was disabled for this comparison. Both runs completed 1,373 HTTP requests including setup, with all 1,307 checks passing, zero HTTP failures and zero dropped iterations.
+
+| Scenario | p95 before | p95 after | p95 limit |
+| --- | ---: | ---: | ---: |
+| Plain resident login | 616.07 ms | 657.08 ms | 1,000 ms |
+| Visitor pass creation | 679.98 ms | 219.98 ms | 500 ms |
+| Guard verification | 682.30 ms | 234.54 ms | 500 ms |
+| Kiosk verification | 720.31 ms | 301.76 ms | 500 ms |
+| Resident dashboard reads | 450.08 ms | 92.82 ms | 350 ms |
+
+k6 exited **99** before the change and **0** after it. The comparison used 21 timed requests per verifier. Other local Docker workloads were present, so use the paired results for comparison within this run. Production capacity still needs a run on the target hardware.

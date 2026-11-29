@@ -13,6 +13,7 @@ import { getEnv } from '../config';
 import { MfaChallengeClaims, MfaChallengeResponse, mfaPasswordBinding, signMfaChallenge } from './mfa-challenge';
 import type { OidcIdentityClaims } from './oidc-provider';
 import { requiresMfa, verifiedEnrollment } from './mfa-policy';
+import { compareLoginPassword } from './password-check';
 import { generateTotpSecret, matchTotpStep } from './totp';
 
 export interface TokenPair {
@@ -57,7 +58,7 @@ export class AuthService {
   ): Promise<MfaChallengeResponse | (TokenPair & { user: SafeUser })> {
     const normalized = email.toLowerCase().trim();
     const user = await this.prisma.user.findUnique({ where: { email: normalized } });
-    const passwordMatches = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+    const passwordMatches = await compareLoginPassword(password, user?.passwordHash ?? DUMMY_HASH);
     if (!user || !passwordMatches) {
       throw AppException.unauthorized('INVALID_CREDENTIALS', 'Invalid email or password');
     }

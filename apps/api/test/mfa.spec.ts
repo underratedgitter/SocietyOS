@@ -1,4 +1,4 @@
-import * as bcrypt from 'bcryptjs';
+import bcrypt from 'bcryptjs';
 import { AuthService } from '../src/auth/auth.service';
 import { AuthController } from '../src/auth/auth.controller';
 import { AuthedRequest } from '../src/auth/jwt-auth.guard';
@@ -70,6 +70,24 @@ describe('Privileged sign-in', () => {
     const service = new AuthService(db as unknown as PrismaService);
     return { service, db, user };
   }
+
+  it('checks concurrent passwords off the API thread before issuing a challenge', async () => {
+    const { service, db, user } = fixture();
+    const compare = jest.spyOn(bcrypt, 'compare');
+    const compareSync = jest.spyOn(bcrypt, 'compareSync');
+    try {
+      await Promise.all([
+        expect(service.login(user.email, 'wrong-password')).rejects.toMatchObject({ code: 'INVALID_CREDENTIALS' }),
+        expect(service.login(user.email, PASSWORD)).resolves.toMatchObject({ mfaRequired: true, mode: 'enroll' }),
+      ]);
+      expect(compare).not.toHaveBeenCalled();
+      expect(compareSync).not.toHaveBeenCalled();
+      expect(db.session.create).not.toHaveBeenCalled();
+    } finally {
+      compare.mockRestore();
+      compareSync.mockRestore();
+    }
+  });
 
   it('issues no session until enrollment, then enforces recovery-code and challenge single use', async () => {
     const { service, db, user } = fixture();
