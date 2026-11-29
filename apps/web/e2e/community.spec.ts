@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process';
 import { expect, test, type Page } from '@playwright/test';
+import { login } from './login';
 
 test.beforeEach(() => {
   try {
@@ -9,13 +10,6 @@ test.beforeEach(() => {
 
 const RESIDENT = { email: 'resident.a1@societyos.dev', password: 'Society#2026' };
 const ADMIN = { email: 'admin.a@societyos.dev', password: 'AdminA#2026' };
-
-async function login(page: Page, credentials: { email: string; password: string }): Promise<void> {
-  await page.goto('/login');
-  await page.fill('#email', credentials.email);
-  await page.fill('#password', credentials.password);
-  await page.getByRole('button', { name: 'Sign in' }).click();
-}
 
 async function logout(page: Page): Promise<void> {
   const btn = page.getByRole('button', { name: 'Sign out' });

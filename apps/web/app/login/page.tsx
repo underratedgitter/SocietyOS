@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { ArrowRight, KeyRound, ShieldCheck } from 'lucide-react';
 import { useSession, homeFor } from '@/components/session-provider';
 import { Notice, errorMessage } from '@/components/ui';
+import { MfaStep, type MfaChallenge } from './mfa-step';
 
 const DEMO_ACCOUNTS = [
   { label: 'Platform operator', email: 'platform@societyos.dev', password: 'Platform#2026' },
@@ -16,11 +17,12 @@ const DEMO_ACCOUNTS = [
 
 export default function LoginPage() {
   const router = useRouter();
-  const { session, loading, login } = useSession();
+  const { session, loading, login, reload } = useSession();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [challenge, setChallenge] = useState<MfaChallenge>();
 
   useEffect(() => {
     if (!loading && session) {
@@ -34,6 +36,11 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       const next = await login(email.trim(), password);
+      if ('mfaRequired' in next) {
+        setPassword('');
+        setChallenge(next);
+        return;
+      }
       router.replace(next.user.mustChangePassword ? '/change-password' : homeFor(next));
     } catch (caught) {
       setError(errorMessage(caught));
@@ -87,94 +94,98 @@ export default function LoginPage() {
       </section>
 
       <section className="login-panel" aria-label="Sign in">
-        <div>
-          <h2 className="login-form-title">Sign in</h2>
-          <p className="login-form-sub">Use your society account. Access follows your role and flat.</p>
+        {challenge ? (
+          <MfaStep challenge={challenge} onComplete={reload} onCancel={() => setChallenge(undefined)} />
+        ) : (
+          <div>
+            <h2 className="login-form-title">Sign in</h2>
+            <p className="login-form-sub">Use your society account. Access follows your role and flat.</p>
 
-          <form onSubmit={onSubmit} className="stack" noValidate>
-            {error ? <Notice danger>{error}</Notice> : null}
-            <div className="field">
-              <label className="label" htmlFor="email">
-                Email address
-              </label>
-              <input
-                className="input"
-                id="email"
-                name="email"
-                type="email"
-                autoComplete="username"
-                required
-                autoFocus
-                value={email}
-                onChange={(event) => setEmail(event.target.value)}
-                placeholder="you@society.dev"
-              />
-            </div>
-            <div className="field">
-              <label className="label" htmlFor="password">
-                Password
-              </label>
-              <input
-                className="input"
-                id="password"
-                name="password"
-                type="password"
-                autoComplete="current-password"
-                required
-                minLength={8}
-                value={password}
-                onChange={(event) => setPassword(event.target.value)}
-                placeholder="At least 8 characters"
-              />
-            </div>
-            <button className="btn btn-primary" type="submit" disabled={submitting} style={{ marginTop: 4, minHeight: 42 }}>
-              {submitting ? 'Signing in…' : 'Sign in'}
-              {!submitting ? <ArrowRight size={15} /> : null}
-            </button>
-          </form>
-
-          <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
-            <div>
-              <span className="muted">New resident in this society? </span>
-              <Link href="/register" style={{ color: 'var(--primary)', fontWeight: 600, textDecoration: 'none' }}>
-                Register your account →
-              </Link>
-            </div>
-            <div>
-              <span className="muted">Visitor, relative or guest? </span>
-              <Link href="/visitor-register" style={{ color: 'var(--amber-ink)', fontWeight: 600, textDecoration: 'none' }}>
-                Self-register for gate pass →
-              </Link>
-            </div>
-          </div>
-
-          {process.env.NODE_ENV !== 'production' && (
-            <div className="demo-accounts">
-              <div className="tiny muted">Local demo accounts</div>
-              <div className="demo-list">
-                {DEMO_ACCOUNTS.map((account) => (
-                  <button
-                    key={account.email}
-                    type="button"
-                    className="demo-account"
-                    onClick={() => {
-                      setEmail(account.email);
-                      setPassword(account.password);
-                      setError('');
-                    }}
-                  >
-                    <strong>{account.label}</strong>
-                    {account.email}
-                  </button>
-                ))}
+            <form onSubmit={onSubmit} className="stack" noValidate>
+              {error ? <Notice danger>{error}</Notice> : null}
+              <div className="field">
+                <label className="label" htmlFor="email">
+                  Email address
+                </label>
+                <input
+                  className="input"
+                  id="email"
+                  name="email"
+                  type="email"
+                  autoComplete="username"
+                  required
+                  autoFocus
+                  value={email}
+                  onChange={(event) => setEmail(event.target.value)}
+                  placeholder="you@society.dev"
+                />
               </div>
-              <p className="hint" style={{ marginTop: 10 }}>
-                Seeded accounts are for local demonstration. Production onboarding issues one-time temporary
-                passwords and forces a change at first sign-in.
-              </p>
+              <div className="field">
+                <label className="label" htmlFor="password">
+                  Password
+                </label>
+                <input
+                  className="input"
+                  id="password"
+                  name="password"
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  minLength={8}
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  placeholder="At least 8 characters"
+                />
+              </div>
+              <button className="btn btn-primary" type="submit" disabled={submitting} style={{ marginTop: 4, minHeight: 42 }}>
+                {submitting ? 'Signing in…' : 'Sign in'}
+                {!submitting ? <ArrowRight size={15} /> : null}
+              </button>
+            </form>
+
+            <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
+              <div>
+                <span className="muted">New resident in this society? </span>
+                <Link href="/register" style={{ color: 'var(--primary)', fontWeight: 600, textDecoration: 'none' }}>
+                  Register your account →
+                </Link>
+              </div>
+              <div>
+                <span className="muted">Visitor, relative or guest? </span>
+                <Link href="/visitor-register" style={{ color: 'var(--amber-ink)', fontWeight: 600, textDecoration: 'none' }}>
+                  Self-register for gate pass →
+                </Link>
+              </div>
             </div>
-          )}
-        </div>
+
+            {process.env.NODE_ENV !== 'production' && (
+              <div className="demo-accounts">
+                <div className="tiny muted">Local demo accounts</div>
+                <div className="demo-list">
+                  {DEMO_ACCOUNTS.map((account) => (
+                    <button
+                      key={account.email}
+                      type="button"
+                      className="demo-account"
+                      onClick={() => {
+                        setEmail(account.email);
+                        setPassword(account.password);
+                        setError('');
+                      }}
+                    >
+                      <strong>{account.label}</strong>
+                      {account.email}
+                    </button>
+                  ))}
+                </div>
+                <p className="hint" style={{ marginTop: 10 }}>
+                  Seeded accounts are for local demonstration. Production onboarding issues one-time temporary
+                  passwords and forces a change at first sign-in.
+                </p>
+              </div>
+            )}
+          </div>
+        )}
       </section>
     </main>
   );

@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process';
-import { expect, test, type APIRequestContext, type Page } from '@playwright/test';
+import { expect, test, type APIRequestContext } from '@playwright/test';
+import { login, loginApi } from './login';
 
 test.beforeEach(() => {
   try {
@@ -10,16 +11,8 @@ test.beforeEach(() => {
 const RESIDENT = { email: 'resident.a1@societyos.dev', password: 'Society#2026' };
 const ADMIN = { email: 'admin.a@societyos.dev', password: 'AdminA#2026' };
 
-async function login(page: Page, credentials: { email: string; password: string }): Promise<void> {
-  await page.goto('/login');
-  await page.fill('#email', credentials.email);
-  await page.fill('#password', credentials.password);
-  await page.getByRole('button', { name: 'Sign in' }).click();
-}
-
 async function provisionTestFlat(request: APIRequestContext): Promise<{ flatId: string; label: string }> {
-  const loginResponse = await request.post('/api/v1/auth/login', { data: ADMIN });
-  expect(loginResponse.ok()).toBeTruthy();
+  await loginApi(request, ADMIN);
 
   const societies = (await (await request.get('/api/v1/societies')).json()) as {
     id: string;
