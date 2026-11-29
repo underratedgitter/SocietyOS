@@ -23,7 +23,8 @@ does not defend against SQL injection (see [Limits](#limits)).
 role. It is idempotent. It grants `CONNECT` on the database, `USAGE` on the
 schema and `SELECT, INSERT, UPDATE, DELETE` on the tables and sequences, plus
 default privileges for tables that later migrations create. It revokes
-everything on `_prisma_migrations`. No DDL is granted.
+everything on `_prisma_migrations`, and the RLS migration repeats that revoke for
+deployments where the role existed before the first migration. No DDL is granted.
 
 The database role is the rollout switch. Because the owner bypasses RLS, a
 deployment whose `DATABASE_URL` still names the owner runs exactly as before.

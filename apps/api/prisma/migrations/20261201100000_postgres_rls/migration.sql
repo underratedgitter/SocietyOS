@@ -279,4 +279,19 @@ CREATE POLICY tenant_isolation ON "poll_votes" FOR ALL
   WITH CHECK (societyos_rls_bypass() OR EXISTS (
     SELECT 1 FROM "polls" p WHERE p.id = "poll_votes"."poll_id" AND p."society_id" = societyos_rls_society()));
 
+-- Only the owner may read or change migration history. The app role's default
+-- privileges also cover _prisma_migrations when setup-postgres-app-role.sh ran
+-- before the first migration created it, so revoke from every other grantee.
+DO $$
+DECLARE grantee name;
+BEGIN
+  FOR grantee IN
+    SELECT DISTINCT r.rolname
+    FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a JOIN pg_roles r ON r.oid = a.grantee
+    WHERE c.oid = to_regclass('_prisma_migrations') AND a.grantee <> c.relowner
+  LOOP
+    EXECUTE format('REVOKE ALL ON TABLE _prisma_migrations FROM %I', grantee);
+  END LOOP;
+END $$;
+
 COMMIT;
