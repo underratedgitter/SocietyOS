@@ -6,6 +6,9 @@ import { AuthService } from '../auth/auth.service';
 import { JwtUser } from '../auth/jwt-auth.guard';
 import { AuditService } from '../common/audit.service';
 import { AppException } from '../common/app.exception';
+import { RlsBypass, runWithMemberSocieties, runWithRlsBypass } from '../common/rls-context';
+import { activeMemberships } from '../common/tenant-scope';
+import { lockBiometricSociety, removeBiometrics } from '../privacy/biometric-privacy';
 import { mergeVisitorPolicy, visitorPolicy } from './policy';
 import {
   AddFlatMemberDto,
@@ -26,6 +29,7 @@ export class SocietiesService {
     private readonly audit: AuditService,
   ) {}
 
+  @RlsBypass('PLATFORM_CREATE_SOCIETY')
   async createSociety(caller: JwtUser, dto: CreateSocietyDto) {
     if (!caller.isPlatformAdmin) {
       throw AppException.forbidden('PLATFORM_ADMIN_REQUIRED', 'Only platform administrators can onboard societies');
@@ -80,7 +84,8 @@ export class SocietiesService {
   }
 
   async listMine(userId: string, isPlatformAdmin: boolean) {
-    const memberships = await this.prisma.societyMembership.findMany({
+    const memberSocieties = (await activeMemberships(this.prisma, userId)).map((m) => m.societyId);
+    const memberships = await runWithMemberSocieties(memberSocieties, () => this.prisma.societyMembership.findMany({
       where: { userId, status: 'ACTIVE' },
       include: {
         society: {
@@ -96,7 +101,7 @@ export class SocietiesService {
         },
       },
       orderBy: { createdAt: 'asc' },
-    });
+    }));
     const result = memberships.map((membership) => ({
       ...membership.society,
       role: membership.role,
@@ -104,7 +109,7 @@ export class SocietiesService {
     }));
     if (isPlatformAdmin) {
       const memberIds = new Set(result.map((society) => society.id));
-      const all = await this.prisma.society.findMany({
+      const all = await runWithRlsBypass('PLATFORM_SOCIETY_DIRECTORY', () => this.prisma.society.findMany({
         select: {
           id: true,
           name: true,
@@ -114,7 +119,7 @@ export class SocietiesService {
           _count: { select: { buildings: true, accessPoints: true, devices: true } },
         },
         orderBy: { createdAt: 'asc' },
-      });
+      }));
       for (const society of all) {
         if (memberIds.has(society.id)) continue;
         result.push({
@@ -320,10 +325,11 @@ export class SocietiesService {
     });
     if (!link || link.endedAt) throw AppException.notFound('MEMBERSHIP_NOT_FOUND', 'Active flat membership not found');
 
+    const now = new Date();
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.residentFlatMembership.update({
         where: { id: link.id },
-        data: { endedAt: new Date() },
+        data: { endedAt: now },
       });
       const remaining = await tx.residentFlatMembership.count({
         where: {
@@ -337,6 +343,8 @@ export class SocietiesService {
           where: { societyId: context.societyId, userId, role: 'RESIDENT' },
           data: { status: 'DISABLED' },
         });
+        await lockBiometricSociety(tx, context.societyId);
+        await removeBiometrics(tx, context.societyId, userId, now);
       }
       const revoked = await tx.visitorPass.updateMany({
         where: {

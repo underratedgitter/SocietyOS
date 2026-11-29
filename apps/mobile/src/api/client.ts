@@ -1,3 +1,4 @@
+import type { CursorPage, ExpenseSummary, PollView } from '../../../../packages/shared-types/src';
 import type {
   AccessPoint,
   Announcement,
@@ -6,6 +7,7 @@ import type {
   PassView,
   PassWithCredentials,
   PublicFlat,
+  PrivacyNotice,
   PublicSociety,
   QuickPassRequest,
   QuickPassResult,
@@ -397,11 +399,14 @@ export const api = {
       expiresIn: number;
       accessToken?: string;
       refreshToken?: string;
-    }>('/auth/login', {
+    } | { mfaRequired: true }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
       skipRefresh: true,
     });
+    if ('mfaRequired' in res) {
+      throw new ApiError('MFA_REQUIRED', 'This account requires two-step verification. Sign in on the SocietyOS website.', 403);
+    }
     if (res.accessToken) {
       setAuthTokens(res.accessToken, res.refreshToken ?? null);
     }
@@ -507,6 +512,14 @@ export const api = {
     return request<AccessPoint[]>(`/flats/${flatId}/access-points`);
   },
 
+  async listPolls(societyId: string, flatId: string, cursor?: string): Promise<CursorPage<PollView>> {
+    return request(`/societies/${societyId}/flats/${flatId}/polls${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+  },
+
+  async expenseSummary(societyId: string, month: string): Promise<ExpenseSummary> {
+    return request(`/societies/${societyId}/expenses/summary?month=${encodeURIComponent(month)}`);
+  },
+
   async listAnnouncements(societyId: string): Promise<Announcement[]> {
     return request<Announcement[]>(`/societies/${societyId}/announcements`);
   },
@@ -565,14 +578,23 @@ export const api = {
     return request<PublicFlat[]>(`/public/societies/${societyId}/flats`);
   },
 
+  async getPrivacyNotice(): Promise<PrivacyNotice> {
+    return request<PrivacyNotice>('/public/privacy-notice', { skipRefresh: true });
+  },
+
+  /**
+   * The caller must have shown the privacy notice and collected the user's acknowledgement.
+   * The version comes from the server so that shipped builds keep working when the notice changes.
+   */
   async registerUser(
     payload: RegisterUserRequest,
   ): Promise<RegisterUserResponse & { accessToken?: string; refreshToken?: string }> {
+    const { version } = await this.getPrivacyNotice();
     const res = await request<RegisterUserResponse & { accessToken?: string; refreshToken?: string }>(
       '/auth/register',
       {
         method: 'POST',
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, privacyNoticeVersion: version }),
         skipRefresh: true,
       },
     );

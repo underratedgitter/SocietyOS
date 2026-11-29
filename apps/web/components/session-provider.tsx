@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import { apiRequest, refreshSession } from '@/lib/api';
+import type { MfaChallenge } from '@/app/login/mfa-step';
 import type { Role, Session, SocietySummary } from '@/lib/types';
 
 interface LoginResponse {
@@ -19,7 +20,7 @@ interface LoginResponse {
 interface SessionContextValue {
   session: Session | null;
   loading: boolean;
-  login: (email: string, password: string) => Promise<Session>;
+  login: (email: string, password: string) => Promise<Session | MfaChallenge>;
   logout: () => Promise<void>;
   reload: () => Promise<void>;
   updatePassword: (currentPassword: string, newPassword: string) => Promise<Session>;
@@ -69,12 +70,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('societyos:unauthorized', onUnauthorized);
   }, [reload]);
 
-  const login = useCallback(async (email: string, password: string): Promise<Session> => {
-    await apiRequest<LoginResponse>('/api/v1/auth/login', {
+  const login = useCallback(async (email: string, password: string): Promise<Session | MfaChallenge> => {
+    const response = await apiRequest<LoginResponse | MfaChallenge>('/api/v1/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
       skipRefresh: true,
     });
+    if ('mfaRequired' in response) return response;
     const next = await loadMe();
     if (!next) throw new Error('Session could not be established');
     setSession(next);

@@ -4,9 +4,11 @@ import * as jwt from 'jsonwebtoken';
 import { PrismaService } from '../common/prisma.service';
 import { AppException } from '../common/app.exception';
 import { parseCookies } from '../common/crypto.util';
+import { runWithRlsBypass, setRequestUserId } from '../common/rls-context';
 import { getEnv } from '../config';
 import { ACCESS_COOKIE } from './auth.constants';
 import { DeviceProtocol } from '@prisma/client';
+import { requiresMfa, verifiedEnrollment } from './mfa-policy';
 
 export interface JwtUser {
   sub: string;
@@ -19,6 +21,8 @@ export interface JwtUser {
 export interface AuthedRequest extends Request {
   user?: JwtUser;
   authSource?: 'bearer' | 'cookie';
+  authMfaEnrollmentId?: string;
+  authSessionId?: string;
   membership?: { societyId: string; role: string };
   flat?: { id: string; societyId: string };
   device?: { id: string; deviceUid: string; societyId: string; name: string; protocol: DeviceProtocol };
@@ -39,8 +43,11 @@ const PASSWORD_CHANGE_ALLOWED_PATHS = [
 export class JwtAuthGuard implements CanActivate {
   constructor(private readonly prisma: PrismaService) {}
 
-  async canActivate(context: ExecutionContext): Promise<boolean> {
-    const req = context.switchToHttp().getRequest<AuthedRequest>();
+  canActivate(context: ExecutionContext): Promise<boolean> {
+    return this.authenticate(context.switchToHttp().getRequest<AuthedRequest>());
+  }
+
+  async authenticate(req: AuthedRequest): Promise<boolean> {
     const header = req.headers.authorization;
     let token: string | undefined;
     let source: 'bearer' | 'cookie' = 'bearer';
@@ -83,10 +90,11 @@ export class JwtAuthGuard implements CanActivate {
     // Reload server-side state so revoked sessions (logout, rotation, password change),
     // disabled accounts, role changes and forced password changes take effect without
     // waiting for token expiry.
-    const session = await this.prisma.session.findUnique({
+    const session = await runWithRlsBypass('AUTH_SESSION', () => this.prisma.session.findUnique({
       where: { id: payload.sid },
       select: {
         userId: true,
+        mfaEnrollmentId: true,
         revokedAt: true,
         expiresAt: true,
         user: {
@@ -96,11 +104,12 @@ export class JwtAuthGuard implements CanActivate {
             name: true,
             isPlatformAdmin: true,
             mustChangePassword: true,
-            memberships: { where: { status: 'ACTIVE' }, select: { id: true }, take: 1 },
+            mfaEnrollmentId: true,
+            memberships: { where: { status: 'ACTIVE' }, select: { role: true } },
           },
         },
       },
-    });
+    }));
     if (
       !session ||
       session.userId !== payload.sub ||
@@ -110,10 +119,16 @@ export class JwtAuthGuard implements CanActivate {
       throw AppException.unauthorized('UNAUTHENTICATED', 'Authentication required');
     }
     const { user } = session;
+    setRequestUserId(user.id);
     if (!user.isPlatformAdmin && user.memberships.length === 0) {
       throw AppException.forbidden('ACCOUNT_DISABLED', 'This account has no active society membership');
     }
 
+    const enrollmentId = verifiedEnrollment(user, session);
+    if (!enrollmentId && (session.mfaEnrollmentId || requiresMfa(user, user.memberships))) {
+      throw AppException.unauthorized('MFA_REQUIRED', 'Sign in again to verify your administrator account');
+    }
+    req.authMfaEnrollmentId = enrollmentId ?? undefined;
     req.user = {
       sub: user.id,
       email: user.email,
@@ -122,6 +137,7 @@ export class JwtAuthGuard implements CanActivate {
       mustChangePassword: user.mustChangePassword,
     };
     req.authSource = source;
+    req.authSessionId = payload.sid;
 
     if (user.mustChangePassword && !this.isPasswordChangeAllowed(req.path)) {
       throw AppException.forbidden(

@@ -7,7 +7,8 @@ repository root on the host and the production compose file:
 alias sos='docker compose -f docker-compose.prod.yml'
 ```
 
-Keep `.env.production` and generated broker credentials in the secret manager;
+Keep the [Compose secret files](DEPLOYMENT.md#1-configure-secrets) and generated
+broker credentials in the secret manager;
 never paste their values into an incident channel.
 
 ## First five minutes
@@ -47,7 +48,7 @@ sos logs --tail=200 api
 
 | Symptom | Likely cause | Action |
 | --- | --- | --- |
-| `api` restarting, log says `Invalid configuration: ...` | Missing/invalid `.env.production` value | Fix the named variable, `sos up -d api` |
+| `api` restarting, log says `Invalid configuration: ...` | Missing, unreadable or invalid `infrastructure/docker/secrets/api_config` | Check file ownership (`10001:10001`), mode (`600`) and the named setting, then run `sos up -d --force-recreate api` |
 | `api` restarting, `P1001`/`P1000` | PostgreSQL not ready or wrong `DATABASE_URL` | Check `sos logs postgres`; verify credentials |
 | `api` restarts after a deploy | Failed migration | Read the migration error; restore the pre-deploy dump if irreversible |
 | `nginx` unhealthy | API or web unhealthy | `sos ps`; Nginx depends on both being healthy |
@@ -127,8 +128,10 @@ To rotate broker credentials:
 1. Use `mosquitto_passwd` without `-c` to update only the affected username in
    the existing password file. Preserve the ACL, uid 1883 and mode 600. The
    bootstrap script is for first-time setup.
-2. If rotating `societyos-api`, update `MQTT_PASSWORD` for the API in
-   `.env.production`. If rotating a controller, update only that device.
+2. If rotating `societyos-api`, update `MQTT_PASSWORD` in
+   `infrastructure/docker/secrets/api_config` and the `-P` line in
+   `infrastructure/docker/secrets/mqtt_health_options`. Preserve their
+   permissions. If rotating a controller, update only that device.
 3. Restart the affected services:
 
    ```bash
@@ -213,18 +216,76 @@ uses per-process limits.
   ```
 
 - Redis data is disposable; `redis_data` can be recreated if corrupted.
-- `redis: degraded` with `NOAUTH`/`WRONGPASS` in `sos logs api` means the
-  password in `REDIS_URL` does not match `infrastructure/docker/redis/password`.
+- `redis: degraded` with `NOAUTH`/`WRONGPASS` in `sos logs api` means the password
+  in `api_config`'s `REDIS_URL` differs from `infrastructure/docker/redis/password`.
   To rotate, write a new password to the file, update `REDIS_URL` to match, then
   `sos up -d --force-recreate redis api`.
+
+## Administrator two-step verification
+
+Platform administrators and users with an active society administrator role
+must complete two-step verification. Existing privileged sessions require a
+fresh sign-in after the migration, as do sessions promoted to an admin role.
+
+1. Sign in on the website. At first sign-in, scan the QR code in a TOTP
+   authenticator or enter the setup key manually. The authenticator uses SHA-1,
+   six digits and a 30-second period.
+2. Enter the current code. Save the ten one-time recovery codes in a password
+   manager before continuing. The setup screen is their only display.
+3. If prompted, change your temporary password before opening the admin
+   console. On later sign-ins, use a new authenticator code or one unused
+   recovery code. Keep the server and authenticator clocks synchronized.
+
+The setup or verification challenge expires after five minutes. Redis enforces
+verification limits in production: 20 attempts per IP and 5 per account every
+15 minutes, and 20 per account in a 24-hour window that starts at the first
+attempt. Successful attempts do not count. An account that hits the daily cap
+is locked out of verification until that window expires. Repeated `MFA_VERIFY_FAILED` audit entries for one account
+mean its password is likely known to someone else: rotate it and investigate.
+If a code was already accepted, wait for the next one. Complete administrator sign-in on the website when using a mobile
+device.
+
+### Reset an administrator's MFA
+
+1. Verify the account holder's identity using your established support process.
+   If they still have a recovery code, they can sign in with it.
+2. Have a second platform administrator sign in with MFA and send
+   `POST /api/v1/auth/mfa/reset/<target-user-uuid>` using their authenticated
+   session. Run this in the browser console on the signed-in SocietyOS site
+   and replace the placeholder with the verified UUID.
+
+   ```js
+   await fetch('/api/v1/auth/mfa/reset/<target-user-uuid>', { method: 'POST' })
+     .then((response) => response.status)
+   ```
+
+3. Confirm HTTP 200 and an `MFA_ADMIN_RESET` audit entry with the acting
+   administrator and target user. Reset revokes active sessions, pending
+   challenges and all previous recovery codes for that user.
+4. Ask the account holder to sign in again and enroll a new authenticator.
+
+Self-reset is blocked. A sole platform administrator who loses both the
+authenticator and all recovery codes needs an incident escalation. The
+bootstrap command is first-admin-only. Keep recovery codes accessible to their
+owner. If the deployment has additional platform administrators, keep their
+MFA enrollment and recovery codes current.
+
+TOTP keys use the application's AES-256-GCM encryption key
+(`DEVICE_SECRET_ENC_KEY`, or the configured credential key fallback).
+Preserve that key with database backups. Recovery codes are stored as hashes
+and can still be used if the authenticator encryption key is lost. Audit events
+also record enrollment, failed code verification and recovery-code use without
+including the code or key.
 
 ## Restore and disaster recovery
 
 1. Provision the host and check out the same revision.
-2. Restore `.env.production`, `infrastructure/docker/redis/password` and the
-   Mosquitto `passwd`/`acl` files from the secret manager. The Mosquitto files
-   must be owned by uid 1883 with mode 600. Restore ownership and permissions
-   without regenerating the files so existing device entries remain valid.
+2. Restore `api_config`, `postgres_password` and `mqtt_health_options` to
+   `infrastructure/docker/secrets/`. Restore `infrastructure/docker/redis/password`
+   and Mosquitto's `passwd` and `acl` from the same backup. Apply the
+   [deployment permissions](DEPLOYMENT.md#1-configure-secrets) and restore any
+   custom `POSTGRES_USER` and `POSTGRES_DB` settings for Compose. If the backup
+   predates Docker secrets, follow the [configuration migration steps](DEPLOYMENT.md#migrate-an-existing-envproduction-deployment).
 3. Start PostgreSQL and wait until it is healthy. Set `DUMP` to the verified
    archive. The restore script restarts the application services and their
    dependencies after the database transaction commits. Start the proxy last.

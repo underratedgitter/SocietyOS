@@ -159,6 +159,11 @@ model User {
   passwordHash       String
   isPlatformAdmin    Boolean   @default(false)
   mustChangePassword Boolean   @default(false)
+  mfaSecret          String?
+  mfaEnrollmentId    String?   @db.Uuid
+  mfaLastStep        Int?
+  mfaRecoveryHashes  String[]  @default([])
+  mfaRevision        Int       @default(0)
   createdAt       DateTime  @default(now()) @db.Timestamptz(6)
   updatedAt       DateTime  @updatedAt @db.Timestamptz(6)
 
@@ -174,12 +179,18 @@ model User {
   biometricTemplates BiometricTemplate[]
   biometricIdentities BiometricIdentity[]
   pushTokens     PushDeviceToken[]
+  pollVotes PollVote[]
+  oidcIdentities OidcIdentity[]
+  privacyAcknowledgements PrivacyAcknowledgement[]
+  biometricConsents BiometricConsent[]
+  erasureRequest ErasureRequest?
 }
 
 model Session {
   id               String   @id @default(uuid()) @db.Uuid
   userId           String   @db.Uuid
   refreshTokenHash String   @unique
+  mfaEnrollmentId  String?  @db.Uuid
   userAgent        String?
   expiresAt        DateTime @db.Timestamptz(6)
   createdAt        DateTime @default(now()) @db.Timestamptz(6)
@@ -216,6 +227,8 @@ model Society {
   biometricTemplates BiometricTemplate[]
   biometricIdentities BiometricIdentity[]
   credentials VisitorPassCredential[]
+  polls Poll[]
+  expenses SocietyExpense[]
 }
 
 model SocietyMembership {
@@ -243,6 +256,7 @@ model Building {
 
   society Society @relation(fields: [societyId], references: [id], onDelete: Cascade)
   flats   Flat[]
+  polls Poll[]
 
   @@index([societyId])
 }
@@ -298,7 +312,7 @@ model VisitorPass {
   id          String          @id @default(uuid()) @db.Uuid
   societyId   String          @db.Uuid
   flatId      String          @db.Uuid
-  hostUserId  String          @db.Uuid
+  hostUserId  String?         @db.Uuid
   visitorId   String          @db.Uuid
   status      PassStatus      @default(DRAFT)
   category    VisitorCategory
@@ -313,7 +327,7 @@ model VisitorPass {
   society     Society                    @relation(fields: [societyId], references: [id])
   flat        Flat                       @relation(fields: [flatId], references: [id])
   visitor     Visitor                    @relation(fields: [visitorId], references: [id])
-  host        User                       @relation("VisitorPassHost", fields: [hostUserId], references: [id])
+  host        User?                      @relation("VisitorPassHost", fields: [hostUserId], references: [id], onDelete: SetNull)
   credentials VisitorPassCredential[]
   accessPoints VisitorPassAccessPoint[]
   uses        VisitorPassUse[]
@@ -526,12 +540,14 @@ model DeviceEvent {
   type          DeviceEventType
   sequence      Int?
   payload       Json
+  anonymizedAt  DateTime?       @db.Timestamptz(6)
   occurredAt    DateTime        @default(now()) @db.Timestamptz(6)
 
   device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
 
   @@unique([deviceId, sequence])
   @@index([deviceId, occurredAt])
+  @@index([anonymizedAt, occurredAt])
 }
 
 // ---------- Security ----------
@@ -555,6 +571,7 @@ model AccessEvent {
   pass        VisitorPass? @relation(fields: [passId], references: [id])
 
   @@index([societyId, requestedAt])
+  @@index([requestedAt])
   @@index([accessPointId, requestedAt])
 }
 
@@ -684,8 +701,9 @@ model Announcement {
   content   String
   category  AnnouncementCategory @default(GENERAL)
   pinned    Boolean              @default(false)
-  authorId  String               @map("author_id") @db.Uuid
-  author    User                 @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  // Nullable so erasing an administrator keeps the society's notices (DPDP erasure).
+  authorId  String?              @map("author_id") @db.Uuid
+  author    User?                @relation(fields: [authorId], references: [id], onDelete: SetNull)
   createdAt DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -776,7 +794,7 @@ model BiometricTemplate {
   consentGivenAt    DateTime @map("consent_given_at") @db.Timestamptz(6)
   lawfulBasis       String   @default("DPDP_2023_SECTION_6_EXPLICIT_CONSENT") @map("lawful_basis")
   consentText       String?  @map("consent_text")
-  enrolledBy        String   @map("enrolled_by") @db.Uuid
+  enrolledBy        String?  @map("enrolled_by") @db.Uuid
   createdAt         DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt         DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -802,3 +820,135 @@ model PushDeviceToken {
   @@map("push_device_tokens")
 }
 
+
+enum PollAudience {
+  SOCIETY
+  BUILDING
+  OWNERS
+}
+
+enum PollMode {
+  SINGLE
+  MULTIPLE
+}
+
+model Poll {
+  id          String       @id @default(uuid()) @db.Uuid
+  societyId   String       @map("society_id") @db.Uuid
+  buildingId  String?      @map("building_id") @db.Uuid
+  question    String
+  options     String[]
+  mode        PollMode
+  audience    PollAudience
+  liveResults Boolean      @default(false) @map("live_results")
+  opensAt     DateTime     @map("opens_at") @db.Timestamptz(6)
+  closesAt    DateTime     @map("closes_at") @db.Timestamptz(6)
+  closedAt    DateTime?    @map("closed_at") @db.Timestamptz(6)
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  society  Society    @relation(fields: [societyId], references: [id], onDelete: Cascade)
+  building Building?  @relation(fields: [buildingId], references: [id], onDelete: Cascade)
+  votes    PollVote[]
+
+  @@index([societyId, createdAt, id])
+  @@index([buildingId])
+  @@map("polls")
+}
+
+model PollVote {
+  id      String @id @default(uuid()) @db.Uuid
+  pollId  String @map("poll_id") @db.Uuid
+  userId  String? @map("user_id") @db.Uuid
+  choices Int[]
+
+  poll Poll @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  // Partial unique index on (poll_id, user_id) WHERE user_id IS NOT NULL lives in the
+  // migration SQL (Prisma cannot express partial indexes without trying to drop them).
+  @@index([pollId, userId])
+  @@index([userId])
+  @@map("poll_votes")
+}
+
+model SocietyExpense {
+  id               String   @id @default(uuid()) @db.Uuid
+  societyId        String   @map("society_id") @db.Uuid
+  category         String
+  amountMinor      Int      @map("amount_minor")
+  expenseDate      DateTime @map("expense_date") @db.Date
+  vendor           String
+  notes            String?
+  receiptReference String?  @map("receipt_reference")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  society Society @relation(fields: [societyId], references: [id], onDelete: Cascade)
+
+  @@index([societyId, expenseDate, id])
+  @@map("society_expenses")
+}
+
+model OidcIdentity {
+  id        String   @id @default(uuid()) @db.Uuid
+  issuer    String
+  subject   String
+  email     String
+  userId    String   @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([issuer, subject])
+  @@index([userId])
+}
+
+model PrivacyAcknowledgement {
+  userId    String   @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  societyId String   @db.Uuid
+  version   String
+  acceptedAt DateTime @default(now()) @db.Timestamptz(6)
+
+  @@id([userId, version])
+}
+
+model BiometricConsent {
+  societyId   String    @db.Uuid
+  userId      String    @db.Uuid
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  version     String
+  grantedAt   DateTime  @default(now()) @db.Timestamptz(6)
+  withdrawnAt DateTime? @db.Timestamptz(6)
+
+  @@id([societyId, userId])
+  @@index([userId])
+}
+
+// Keep only a terminal-local ID after deleting its association with a person.
+// Reusing it could grant access to a fingerprint still held on an offline reader.
+model RetiredBiometricIdentity {
+  societyId    String @db.Uuid
+  deviceUserId String
+
+  @@id([societyId, deviceUserId])
+}
+
+model ErasureRequest {
+  id          String    @id @default(uuid()) @db.Uuid
+  userId      String?   @unique @db.Uuid
+  user        User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  societyId   String?   @db.Uuid
+  requestedAt DateTime  @default(now()) @db.Timestamptz(6)
+  eligibleAt  DateTime  @db.Timestamptz(6)
+  approvedAt  DateTime? @db.Timestamptz(6)
+  completedAt DateTime? @db.Timestamptz(6)
+}
+
+model AccessEventDailyTotal {
+  societyId String         @db.Uuid
+  day       DateTime       @db.Date
+  decision  AccessDecision
+  count     BigInt
+
+  @@id([societyId, day, decision])
+}

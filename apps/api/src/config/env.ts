@@ -2,12 +2,24 @@ import 'dotenv/config';
 import { Logger } from '@nestjs/common';
 import { createHash } from 'crypto';
 
+export interface OidcConfig {
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  redirectUrl: string;
+  scopes: string;
+  displayName: string;
+  allowedEmailDomains: string[];
+}
+
 export interface AppEnv {
   nodeEnv: 'development' | 'test' | 'production';
   isProduction: boolean;
   port: number;
   databaseUrl: string;
+  migrationDatabaseUrl: string;
   redisUrl?: string;
+  oidc?: OidcConfig;
   mqttUrl?: string;
   mqttUsername?: string;
   mqttPassword?: string;
@@ -48,6 +60,11 @@ export interface AppEnv {
   stripePublishableKey?: string;
   stripeWebhookSecret?: string;
   credentialRetentionDays: number;
+  visitorRetentionDays: number;
+  eventRetentionDays: number;
+  expiredSessionRetentionDays: number;
+  expiredIdempotencyRetentionDays: number;
+  erasureCoolingOffDays: number;
 }
 
 const logger = new Logger('Config');
@@ -70,6 +87,16 @@ function int(name: string, fallback: number): number {
   if (!/^\d+$/.test(raw)) fail(`${name} must be a positive integer`);
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed) || parsed <= 0) fail(`${name} must be a positive integer`);
+  return parsed;
+}
+
+function privacyDays(name: string, fallback: number, minimum: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsed) || parsed < minimum || parsed > 36500) {
+    fail(`${name} must be an integer between ${minimum} and 36500`);
+  }
   return parsed;
 }
 
@@ -103,26 +130,37 @@ function requireInProduction(isProduction: boolean, reason: string, names: strin
 }
 
 function rejectPlaceholder(name: string, value?: string): void {
-  if (value && /^(?:replace-with-|dev-only-|ci-only-|change-me(?:$|[-_]))/i.test(value)) {
+  if (value && (/^(?:replace[-_ ]?with|dev[-_ ]only|ci[-_ ]only|change[-_ ]?me)(?:$|[-_ ])/i.test(value) ||
+      /^(.)\1{7,}$/u.test(value))) {
     fail(`${name} still contains an example or development credential`);
   }
 }
 
-function validateConnectionPassword(name: string, value?: string): void {
+function validateConnection(
+  name: string,
+  value: string | undefined,
+  protocols: readonly string[],
+): URL | undefined {
   if (!value) return;
+  let url: URL;
   let password: string;
   try {
-    password = decodeURIComponent(new URL(value).password);
+    url = new URL(value);
+    password = decodeURIComponent(url.password);
   } catch {
     return fail(`${name} must be a valid connection URL`);
+  }
+  if (!protocols.includes(url.protocol) || !url.hostname) {
+    fail(`${name} must use ${protocols.join(' or ')} with a hostname`);
   }
   rejectPlaceholder(name, password);
   if (name === 'REDIS_URL' && !password.trim()) {
     fail('REDIS_URL must include a password in production');
   }
-  if (name === 'DATABASE_URL' && password === 'societyos') {
-    fail('DATABASE_URL still contains the development password');
+  if ((name === 'DATABASE_URL' || name === 'MIGRATION_DATABASE_URL') && password === 'societyos') {
+    fail(`${name} still contains the development password`);
   }
+  return url;
 }
 
 function httpUrl(name: string, fallback: string, isProduction = false): string {
@@ -142,6 +180,66 @@ function httpUrl(name: string, fallback: string, isProduction = false): string {
   return normalized;
 }
 
+const OIDC_KEYS = [
+  'OIDC_ISSUER_URL', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_REDIRECT_URL',
+  'OIDC_SCOPES', 'OIDC_DISPLAY_NAME', 'OIDC_ALLOWED_EMAIL_DOMAINS',
+];
+
+function oidcUrl(name: string, production: boolean): string {
+  const raw = str(name);
+  const value = httpUrl(name, '', production);
+  const url = new URL(value);
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (
+    raw.length > 512 || !/^[!-~]+$/.test(raw) || /[?#]/.test(raw) ||
+    url.username || url.password || (url.protocol === 'http:' && !loopback) ||
+    (url.href !== raw && url.href !== raw + '/')
+  ) fail(`${name} must be an absolute HTTPS URL without credentials, query, or fragment (HTTP loopback allowed in development)`);
+  if (production && (loopback || /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|localhost|test)\.?$/i.test(url.hostname) ||
+    /(?:^|[./])(?:your[-_]|replace[-_]|change[-_]?me)[a-z0-9_-]*/i.test(url.hostname + url.pathname))) {
+    fail(`${name} must not contain a placeholder`);
+  }
+  return raw;
+}
+
+function oidcConfig(production: boolean, webUrl: string, redisUrl?: string): OidcConfig | undefined {
+  if (!OIDC_KEYS.some((key) => process.env[key]?.trim())) return undefined;
+  const issuer = oidcUrl('OIDC_ISSUER_URL', production);
+  const clientId = str('OIDC_CLIENT_ID');
+  const clientSecret = str('OIDC_CLIENT_SECRET');
+  const redirectUrl = oidcUrl('OIDC_REDIRECT_URL', production);
+  if (redirectUrl !== new URL('/login/oidc', webUrl).href) {
+    fail('OIDC_REDIRECT_URL must be the /login/oidc URL on the WEB_URL origin');
+  }
+  if (production) {
+    rejectPlaceholder('OIDC_CLIENT_ID', clientId);
+    rejectPlaceholder('OIDC_CLIENT_SECRET', clientSecret);
+  }
+  if (!redisUrl) {
+    fail('REDIS_URL is required for OIDC');
+  }
+  try {
+    if (!['redis:', 'rediss:'].includes(new URL(redisUrl).protocol)) throw new Error();
+  } catch {
+    fail('REDIS_URL must be a Redis URL when OIDC is enabled');
+  }
+  const scopes = str('OIDC_SCOPES', 'openid email profile').split(/ +/);
+  if (!scopes.includes('openid') || !scopes.every((scope) => /^[\x21\x23-\x5b\x5d-\x7e]+$/.test(scope))) {
+    fail('OIDC_SCOPES must be a space-delimited list that includes openid');
+  }
+  const displayName = str('OIDC_DISPLAY_NAME', 'Single sign-on');
+  if (displayName.length > 80 || /[\u0000-\u001f\u007f]/.test(displayName)) {
+    fail('OIDC_DISPLAY_NAME must be at most 80 characters without control characters');
+  }
+  const allowedEmailDomains = (process.env.OIDC_ALLOWED_EMAIL_DOMAINS || '')
+    .split(',').map((domain) => domain.trim().toLowerCase()).filter(Boolean);
+  const domainPattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  if (allowedEmailDomains.some((domain) => domain.length > 253 || !domainPattern.test(domain))) {
+    fail('OIDC_ALLOWED_EMAIL_DOMAINS must list exact DNS domains separated by commas');
+  }
+  return { issuer, clientId, clientSecret, redirectUrl, scopes: scopes.join(' '), displayName, allowedEmailDomains };
+}
+
 export function loadEnv(): AppEnv {
   if (cached) return cached;
 
@@ -153,8 +251,12 @@ export function loadEnv(): AppEnv {
   const webUrl = httpUrl('WEB_URL', 'http://localhost:3000', isProduction);
   const appBaseUrl = httpUrl('APP_BASE_URL', webUrl, isProduction);
   const databaseUrl = str('DATABASE_URL');
+  const configuredMigrationDatabaseUrl = process.env.MIGRATION_DATABASE_URL?.trim() || undefined;
+  const migrationDatabaseUrl = configuredMigrationDatabaseUrl ?? databaseUrl;
   const redisUrl = process.env.REDIS_URL?.trim() || undefined;
   const mqttUrl = process.env.MQTT_URL?.trim() || undefined;
+  const mqttUsername = process.env.MQTT_USERNAME?.trim() || undefined;
+  const mqttPassword = process.env.MQTT_PASSWORD || undefined;
 
   if (isProduction) {
     for (const name of [
@@ -168,9 +270,30 @@ export function loadEnv(): AppEnv {
     if (process.env.POSTGRES_PASSWORD?.trim() === 'societyos') {
       fail('POSTGRES_PASSWORD still contains the development password');
     }
-    validateConnectionPassword('DATABASE_URL', databaseUrl);
-    validateConnectionPassword('REDIS_URL', redisUrl);
-    validateConnectionPassword('MQTT_URL', mqttUrl);
+    const app = validateConnection('DATABASE_URL', databaseUrl, ['postgresql:', 'postgres:']);
+    const owner = validateConnection('MIGRATION_DATABASE_URL', configuredMigrationDatabaseUrl, ['postgresql:', 'postgres:']);
+    if (!owner) {
+      logger.warn(
+        'MIGRATION_DATABASE_URL is not set, so migrations and the API share DATABASE_URL. Row-level ' +
+          'security is not enforced while DATABASE_URL connects as the table owner (docs/RLS.md).',
+      );
+    } else if (app) {
+      const target = (url: URL) => `${url.host}${url.pathname}?schema=${url.searchParams.get('schema') ?? 'public'}`;
+      if (target(owner) !== target(app)) {
+        fail('MIGRATION_DATABASE_URL must point at the same database and schema as DATABASE_URL');
+      }
+      if (decodeURIComponent(owner.username) === decodeURIComponent(app.username)) {
+        logger.warn(
+          'DATABASE_URL and MIGRATION_DATABASE_URL use the same role. Row-level security is not enforced ' +
+            'until DATABASE_URL connects as the non-owner app role (docs/RLS.md).',
+        );
+      }
+    }
+    validateConnection('REDIS_URL', redisUrl, ['redis:', 'rediss:']);
+    const broker = validateConnection('MQTT_URL', mqttUrl, ['mqtt:', 'mqtts:']);
+    if (broker && (broker.username || broker.password || !mqttUsername || !mqttPassword?.trim())) {
+      fail('MQTT_URL requires separate MQTT_USERNAME and MQTT_PASSWORD in production');
+    }
   }
 
   const jwtAccessSecret = secret(
@@ -200,6 +323,9 @@ export function loadEnv(): AppEnv {
   if (configuredDeviceKey) {
     deviceSecretKey = Buffer.from(configuredDeviceKey, 'base64');
     if (deviceSecretKey.length !== 32) fail('DEVICE_SECRET_ENC_KEY must be 32 bytes of base64');
+    if (isProduction && deviceSecretKey.every((byte) => byte === deviceSecretKey[0])) {
+      fail('DEVICE_SECRET_ENC_KEY must not consist of a repeated byte');
+    }
   } else {
     deviceSecretKey = createHash('sha256')
       .update(`${credentialHmacKey}:device-command-secret:v1`)
@@ -273,10 +399,12 @@ export function loadEnv(): AppEnv {
     isProduction,
     port: int('API_PORT', 4000),
     databaseUrl,
+    migrationDatabaseUrl,
     redisUrl,
+    oidc: oidcConfig(isProduction, webUrl, redisUrl),
     mqttUrl,
-    mqttUsername: process.env.MQTT_USERNAME?.trim() || undefined,
-    mqttPassword: process.env.MQTT_PASSWORD || undefined,
+    mqttUsername,
+    mqttPassword,
     mqttTlsRejectUnauthorized,
     credentialHmacKey,
     credentialHmacKeyId: process.env.CREDENTIAL_HMAC_KEY_ID?.trim() || 'v1',
@@ -314,6 +442,11 @@ export function loadEnv(): AppEnv {
     stripePublishableKey: process.env.STRIPE_PUBLISHABLE_KEY?.trim() || undefined,
     stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET?.trim() || undefined,
     credentialRetentionDays: int('CREDENTIAL_RETENTION_DAYS', 30),
+    visitorRetentionDays: privacyDays('VISITOR_RETENTION_DAYS', 180, 1),
+    eventRetentionDays: privacyDays('EVENT_RETENTION_DAYS', 365, 1),
+    expiredSessionRetentionDays: privacyDays('EXPIRED_SESSION_RETENTION_DAYS', 7, 0),
+    expiredIdempotencyRetentionDays: privacyDays('EXPIRED_IDEMPOTENCY_RETENTION_DAYS', 0, 0),
+    erasureCoolingOffDays: privacyDays('ERASURE_COOLING_OFF_DAYS', 7, 0),
   };
 
   if (!isProduction && jwtAccessSecret.includes('dev-only')) {

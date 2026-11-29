@@ -5,6 +5,7 @@ import { BiometricEvent } from './types';
 export interface Source {
   readonly name: string;
   readonly pollIntervalSec: number;
+  readonly maxRetryMs?: number;
   /** One poll cycle. Throws on failure so the runner can back off. */
   tick(signal: AbortSignal): Promise<void>;
   close(): Promise<void>;

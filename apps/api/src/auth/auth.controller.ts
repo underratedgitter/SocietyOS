@@ -1,8 +1,8 @@
-import { Body, Controller, Get, HttpCode, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Param, ParseUUIDPipe, Post, Req, Res, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { IsEmail, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsEmail, IsJWT, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 import { Request, Response } from 'express';
-import { AuthService, TokenPair } from './auth.service';
+import { AuthService, SafeUser, TokenPair } from './auth.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { CurrentUser } from './current-user.decorator';
 import { AuthedRequest, JwtUser } from './jwt-auth.guard';
@@ -10,8 +10,8 @@ import { RateLimitService } from '../common/rate-limit.service';
 import { AppException } from '../common/app.exception';
 import { getEnv } from '../config';
 import { ACCESS_COOKIE, REFRESH_COOKIE } from './auth.constants';
-
-const REFRESH_MAX_AGE_MS = 30 * 24 * 3600 * 1000;
+import { setAuthCookies } from './cookie.helper';
+import { readMfaChallenge } from './mfa-challenge';
 
 export class LoginDto {
   @IsEmail()
@@ -22,6 +22,16 @@ export class LoginDto {
   @MinLength(8)
   @MaxLength(128)
   password!: string;
+}
+
+export class VerifyMfaDto {
+  @IsJWT()
+  @MaxLength(1024)
+  challenge!: string;
+
+  @IsString()
+  @Matches(/^(?:[0-9]{6}|[A-Za-z0-9_-]{22})$/)
+  code!: string;
 }
 
 export class RefreshDto {
@@ -60,6 +70,7 @@ export class AuthController {
 
   @Post('login')
   @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
   async login(
     @Body() dto: LoginDto,
     @Req() req: AuthedRequest,
@@ -96,15 +107,45 @@ export class AuthController {
           : Promise.resolve(),
       ]);
     }
-    this.setAuthCookies(res, result);
-    const isMobileClient =
-      req.headers['x-client-type'] === 'mobile' ||
-      req.headers['x-auth-mode'] === 'bearer';
+    if ('mfaRequired' in result) return result;
+    return this.sessionResponse(req, res, result);
+  }
+
+  @Post('mfa/verify')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async verifyMfa(
+    @Body() dto: VerifyMfaDto,
+    @Req() req: AuthedRequest,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const ip = req.ip || 'unknown';
+    const ipKey = `auth:mfa:ip:${ip}`;
+    const ipLimit = await this.rateLimit.hit(ipKey, 20, 15 * 60, { failClosed: true });
+    if (!ipLimit.allowed) throw AppException.tooMany();
+    const claims = readMfaChallenge(dto.challenge);
+    const accountKey = `auth:mfa:account:${claims.userId}`;
+    const accountLimit = await this.rateLimit.hit(accountKey, 5, 15 * 60, { failClosed: true });
+    if (!accountLimit.allowed) throw AppException.tooMany();
+    // The 15-minute window alone allows ~480 guesses a day to someone holding the password.
+    // A daily cap bounds that to 20 regardless of challenge or source IP.
+    const dailyKey = `auth:mfa:account-day:${claims.userId}`;
+    const dailyLimit = await this.rateLimit.hit(dailyKey, 20, 24 * 60 * 60, { failClosed: true });
+    if (!dailyLimit.allowed) throw AppException.tooMany();
+    const result = await this.auth.verifyMfa(claims, dto.code, req.headers['user-agent']);
+    await Promise.all([ipKey, accountKey, dailyKey].map((key) => this.rateLimit.decrement(key)));
     return {
-      user: result.user,
-      expiresIn: result.expiresIn,
-      ...(isMobileClient ? { accessToken: result.accessToken, refreshToken: result.refreshToken } : {}),
+      ...this.sessionResponse(req, res, result),
+      ...(result.recoveryCodes ? { recoveryCodes: result.recoveryCodes } : {}),
     };
+  }
+
+  @Post('mfa/reset/:userId')
+  @HttpCode(200)
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  resetMfa(@CurrentUser() actor: JwtUser, @Param('userId', new ParseUUIDPipe()) userId: string) {
+    return this.auth.resetMfa(actor, userId);
   }
 
   @Post('refresh')
@@ -127,15 +168,7 @@ export class AuthController {
     const token = dto.refreshToken || this.cookie(req, REFRESH_COOKIE);
     if (!token) throw AppException.unauthorized('INVALID_SESSION', 'Session is invalid or expired');
     const result = await this.auth.refresh(token, req.headers['user-agent']);
-    this.setAuthCookies(res, result);
-    const isMobileClient =
-      req.headers['x-client-type'] === 'mobile' ||
-      req.headers['x-auth-mode'] === 'bearer';
-    return {
-      user: result.user,
-      expiresIn: result.expiresIn,
-      ...(isMobileClient ? { accessToken: result.accessToken, refreshToken: result.refreshToken } : {}),
-    };
+    return this.sessionResponse(req, res, result);
   }
 
   @Post('logout')
@@ -168,8 +201,14 @@ export class AuthController {
     @Req() req: AuthedRequest,
     @Res({ passthrough: true }) res: Response,
   ) {
-    const result = await this.auth.changePassword(user!.sub, dto.currentPassword, dto.newPassword);
-    this.setAuthCookies(res, result);
+    const result = await this.auth.changePassword(
+      user.sub, dto.currentPassword, dto.newPassword, req.authMfaEnrollmentId,
+    );
+    return this.sessionResponse(req, res, result);
+  }
+
+  private sessionResponse(req: Request, res: Response, result: TokenPair & { user: SafeUser }) {
+    setAuthCookies(res, result);
     const isMobileClient =
       req.headers['x-client-type'] === 'mobile' ||
       req.headers['x-auth-mode'] === 'bearer';
@@ -194,24 +233,6 @@ export class AuthController {
       }
     }
     return undefined;
-  }
-
-  private setAuthCookies(res: Response, tokens: TokenPair): void {
-    const env = getEnv();
-    const base = {
-      httpOnly: true,
-      secure: env.cookieSecure,
-      sameSite: 'strict' as const,
-      path: '/',
-    };
-    res.cookie(ACCESS_COOKIE, tokens.accessToken, {
-      ...base,
-      maxAge: tokens.expiresIn * 1000,
-    });
-    res.cookie(REFRESH_COOKIE, tokens.refreshToken, {
-      ...base,
-      maxAge: REFRESH_MAX_AGE_MS,
-    });
   }
 
   private clearAuthCookies(res: Response): void {

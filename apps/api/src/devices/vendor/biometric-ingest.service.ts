@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { DeviceProtocol, Prisma } from '@prisma/client';
+import { accessDecisions } from '../../common/metrics';
 import { PrismaService } from '../../common/prisma.service';
 import {
   DEVICE_USER_ID_PATTERN,
@@ -87,6 +88,7 @@ export class BiometricIngestService {
         return accessEvent.id;
       });
 
+      accessDecisions.inc({ decision: decision.decision, source: 'BIOMETRIC_READER' });
       return { status: 'RECORDED', dedupeKey, accessEventId, ...decision };
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {

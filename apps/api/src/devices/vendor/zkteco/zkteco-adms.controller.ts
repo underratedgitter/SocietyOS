@@ -2,6 +2,7 @@ import { Controller, Get, Logger, Post, Query, Req, Res } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import type { Request, Response } from 'express';
 import { PrismaService } from '../../../common/prisma.service';
+import { runWithRlsBypass, runWithSociety } from '../../../common/rls-context';
 import { RateLimitService } from '../../../common/rate-limit.service';
 import { BiometricIngestService, IngestingDevice } from '../biometric-ingest.service';
 import { DeviceSyncService } from '../device-sync.service';
@@ -137,7 +138,7 @@ export class ZktecoAdmsController {
       const hit = await this.rateLimit.hit(`iclock:${serial}:${req.ip ?? 'unknown'}`, RATE_LIMIT_PER_MINUTE, 60);
       if (!hit.allowed) throw new AdmsRejection(429, 'ERROR: rate limited');
       const device = await this.authenticate(serial, req.ip);
-      res.status(200).send(await handler(device, serial));
+      res.status(200).send(await runWithSociety(device.societyId, () => handler(device, serial)));
     } catch (error) {
       if (error instanceof AdmsRejection) {
         res.status(error.status).send(error.message);
@@ -150,7 +151,7 @@ export class ZktecoAdmsController {
   }
 
   private async authenticate(serial: string, ip: string | undefined): Promise<AdmsDevice> {
-    const device = await this.prisma.device.findUnique({
+    const device = await runWithRlsBypass('DEVICE_AUTH', () => this.prisma.device.findUnique({
       where: { deviceUid: serial },
       select: {
         id: true,
@@ -160,7 +161,7 @@ export class ZktecoAdmsController {
         pushAllowedIps: true,
         society: { select: { timezone: true } },
       },
-    });
+    }));
     // Identical response for unknown/wrong-protocol/disabled so serials cannot be enumerated.
     if (!device || device.protocol !== 'ZKTECO_ADMS' || device.status !== 'ACTIVE') {
       throw new AdmsRejection(401, 'ERROR: unknown device');

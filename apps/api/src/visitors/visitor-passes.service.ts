@@ -4,6 +4,10 @@ import { PrismaService } from '../common/prisma.service';
 import { AuthzService } from '../common/authz.service';
 import { AppException } from '../common/app.exception';
 import { AuditService } from '../common/audit.service';
+import {
+  getRlsSocietyId, runWithMemberSocieties, runWithRlsBypass, runWithSociety, setRequestSocietyId,
+} from '../common/rls-context';
+import { activeMemberships } from '../common/tenant-scope';
 import { JwtUser } from '../auth/jwt-auth.guard';
 import { CredentialsService, GeneratedCredential } from './credentials.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -276,6 +280,18 @@ export class VisitorPassesService {
   }
 
   async list(caller: JwtUser, query: ListPassesQueryDto) {
+    if (query.societyId) {
+      return runWithSociety(query.societyId, () => this.listScoped(caller, query));
+    }
+    const memberships = await activeMemberships(this.prisma, caller.sub);
+    return runWithMemberSocieties(memberships.map((m) => m.societyId), () => this.listScoped(caller, query, memberships));
+  }
+
+  private async listScoped(
+    caller: JwtUser,
+    query: ListPassesQueryDto,
+    memberships: { societyId: string; role: string }[] = [],
+  ) {
     const limit = query.limit ?? 50;
     const where: Prisma.VisitorPassWhereInput = {};
     const ownFlats = await this.prisma.residentFlatMembership.findMany({
@@ -304,10 +320,6 @@ export class VisitorPassesService {
       }
       if (query.flatId) where.flatId = query.flatId;
     } else {
-      const memberships = await this.prisma.societyMembership.findMany({
-        where: { userId: caller.sub, status: 'ACTIVE' },
-        select: { societyId: true, role: true },
-      });
       const staffSocieties = memberships.filter((m) => m.role !== 'RESIDENT').map((m) => m.societyId);
       const residentSocieties = memberships.filter((m) => m.role === 'RESIDENT').map((m) => m.societyId);
       const scopes: Prisma.VisitorPassWhereInput[] = [];
@@ -606,7 +618,7 @@ export class VisitorPassesService {
     return this.toView(pass);
   }
 
-  private async assertCanManage(caller: JwtUser, pass: { societyId: string; flatId: string; hostUserId: string }) {
+  private async assertCanManage(caller: JwtUser, pass: { societyId: string; flatId: string; hostUserId: string | null }) {
     const context = await this.authz.society(caller.sub, pass.societyId);
     if (context.role === 'SOCIETY_ADMIN' || context.role === 'GUARD') return context;
     if (context.role === 'RESIDENT') {
@@ -620,8 +632,12 @@ export class VisitorPassesService {
   }
 
   private async loadPassOr404(passId: string) {
-    const pass = await this.prisma.visitorPass.findUnique({ where: { id: passId } });
+    // A pass id is the only tenant hint on these routes. Read it once (TENANT_RESOLVE) and
+    // bind the request to its society; callers authorize before using it (assertCanManage).
+    const load = () => this.prisma.visitorPass.findUnique({ where: { id: passId } });
+    const pass = await (getRlsSocietyId() ? load() : runWithRlsBypass('TENANT_RESOLVE', load));
     if (!pass) throw AppException.notFound('PASS_NOT_FOUND', 'Visitor pass not found');
+    setRequestSocietyId(pass.societyId);
     return pass;
   }
 
@@ -638,7 +654,7 @@ export class VisitorPassesService {
         flatNumber: pass.flat.flatNumber,
         building: pass.flat.building.name,
       },
-      host: { id: pass.host.id, name: pass.host.name },
+      host: pass.host ? { id: pass.host.id, name: pass.host.name } : { id: '', name: '[Erased]' },
       validFrom: pass.validFrom,
       validUntil: pass.validUntil,
       maxUses: pass.maxUses,

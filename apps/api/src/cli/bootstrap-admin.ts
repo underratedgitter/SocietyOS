@@ -42,13 +42,22 @@ async function main(): Promise<void> {
   const { databaseUrl } = getEnv();
   const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
   try {
+    const passwordHash = await bcrypt.hash(temporaryPassword, 12);
     const created = await prisma.$transaction(async (tx) => {
-      if (await tx.user.findUnique({ where: { email } })) return false;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('bootstrap-admin'), hashtext(current_schema()))`;
+      // RLS_BYPASS: BOOTSTRAP_ADMIN (no Nest context here; the audit row has no society)
+      await tx.$executeRaw`SELECT set_config('app.bypass_rls', 'on', true)`;
+      if (await tx.user.findFirst({ where: { isPlatformAdmin: true }, select: { id: true } })) {
+        return 'admin-exists';
+      }
+      if (await tx.user.findUnique({ where: { email }, select: { id: true } })) {
+        return 'email-exists';
+      }
       const user = await tx.user.create({
         data: {
           name,
           email,
-          passwordHash: await bcrypt.hash(temporaryPassword, 12),
+          passwordHash,
           isPlatformAdmin: true,
           mustChangePassword: true,
         },
@@ -63,11 +72,14 @@ async function main(): Promise<void> {
           meta: { email, source: 'cli' },
         },
       });
-      return true;
+      return 'created';
     }).catch(() => {
       throw new Error('Administrator bootstrap failed while writing the user or audit record');
     });
-    if (!created) {
+    if (created === 'admin-exists') {
+      throw new Error('A platform administrator already exists. Use the normal sign-in flow.');
+    }
+    if (created === 'email-exists') {
       throw new Error(
         'A user with this email already exists. Bootstrap never resets existing accounts; use the normal sign-in flow.',
       );
@@ -75,7 +87,7 @@ async function main(): Promise<void> {
 
     console.log('Platform administrator created.');
     console.log(`  email: ${email}`);
-    console.log('The password must be changed at first sign-in.');
+    console.log('Set up two-step verification and change the password at first sign-in.');
   } finally {
     await prisma.$disconnect();
   }

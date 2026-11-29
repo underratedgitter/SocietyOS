@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { ArrowLeft, KeyRound, ShieldCheck, UserCheck, Users } from 'lucide-react';
+import { LegalFooter } from '@/components/legal-footer';
 import { VisitorRegistrationForm } from '@/features/visitor-registration';
 
 export default function VisitorRegisterPage() {
@@ -83,6 +84,7 @@ export default function VisitorRegisterPage() {
               Create Resident Account
             </Link>
           </div>
+          <LegalFooter compact />
         </div>
       </section>
     </main>

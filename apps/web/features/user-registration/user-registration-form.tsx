@@ -1,12 +1,15 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { useSession } from '@/components/session-provider';
 import { Notice, errorMessage } from '@/components/ui';
 import { fetchPublicFlats, fetchPublicSocieties, submitUserRegistration } from './api';
 import type { PublicFlatSummary, PublicSocietySummary, RegistrationFormState } from './types';
+
+const PRIVACY_NOTICE_VERSION = '2026-11-30-draft-1';
 
 export function UserRegistrationForm() {
   const router = useRouter();
@@ -26,6 +29,7 @@ export function UserRegistrationForm() {
     societyId: '',
     flatId: '',
     relationship: 'OWNER',
+    acceptedPrivacy: false,
   });
 
   const [error, setError] = useState('');
@@ -100,6 +104,9 @@ export function UserRegistrationForm() {
     if (!form.societyId) {
       return setError('Please choose your residential society.');
     }
+    if (!form.acceptedPrivacy) {
+      return setError('Please acknowledge the Privacy Notice and Terms to register.');
+    }
 
     setSubmitting(true);
     try {
@@ -111,6 +118,7 @@ export function UserRegistrationForm() {
         societyId: form.societyId,
         flatId: form.flatId || undefined,
         relationship: form.flatId ? form.relationship : undefined,
+        privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
       });
 
       setRegisteredSuccess(true);
@@ -298,6 +306,25 @@ export function UserRegistrationForm() {
           />
         </div>
       </div>
+
+      <label
+        htmlFor="reg-privacy"
+        style={{ display: 'flex', alignItems: 'flex-start', gap: 10, fontSize: 13, lineHeight: 1.5, cursor: 'pointer' }}
+      >
+        <input
+          id="reg-privacy"
+          type="checkbox"
+          checked={form.acceptedPrivacy}
+          onChange={(e) => setForm({ ...form, acceptedPrivacy: e.target.checked })}
+          style={{ marginTop: 3 }}
+        />
+        <span>
+          I acknowledge the{' '}
+          <Link href="/privacy" style={{ color: 'var(--primary)', fontWeight: 600 }}>Privacy</Link>{' '}
+          notice (version <code>{PRIVACY_NOTICE_VERSION}</code>) and{' '}
+          <Link href="/terms" style={{ color: 'var(--primary)', fontWeight: 600 }}>Terms</Link>.
+        </span>
+      </label>
 
       <div className="notice" style={{ marginTop: 4 }}>
         <ShieldCheck size={16} style={{ flex: 'none', marginTop: 2, color: 'var(--primary)' }} />

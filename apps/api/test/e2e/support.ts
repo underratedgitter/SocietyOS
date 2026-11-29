@@ -2,8 +2,11 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { randomUUID } from 'crypto';
+import { PrismaClient } from '@prisma/client';
 import { AppModule } from '../../src/app.module';
 import { HttpExceptionFilter } from '../../src/common/http-exception.filter';
+import { MfaChallengeResponse } from '../../src/auth/mfa-challenge';
+import { testMfaCode } from '../mfa-login-fixture';
 
 export type Agent = ReturnType<typeof request.agent>;
 
@@ -36,12 +39,26 @@ export async function createTestApp(): Promise<INestApplication> {
   return app;
 }
 
-export function login(
+/**
+ * Fixture and assertion client connected as the table owner (MIGRATION_DATABASE_URL),
+ * which row-level security does not apply to. The app under test keeps DATABASE_URL,
+ * the non-owner role, so every endpoint still runs under RLS.
+ */
+export function createOwnerPrisma(): PrismaClient {
+  return new PrismaClient({ datasourceUrl: process.env.MIGRATION_DATABASE_URL?.trim() || process.env.DATABASE_URL });
+}
+
+export async function login(
   agent: Agent,
   credentials: { email: string; password: string },
   expectedStatus = 200,
 ) {
-  return agent.post('/api/v1/auth/login').send(credentials).expect(expectedStatus);
+  const response = await agent.post('/api/v1/auth/login').send(credentials).expect(expectedStatus);
+  const result = response.body as Partial<MfaChallengeResponse>;
+  if (expectedStatus !== 200 || !result.mfaRequired) return response;
+  const challenge = response.body as MfaChallengeResponse;
+  const code = await testMfaCode(credentials.email, challenge);
+  return agent.post('/api/v1/auth/mfa/verify').send({ challenge: challenge.challenge, code }).expect(200);
 }
 
 export function setCookies(response: request.Response): string[] {

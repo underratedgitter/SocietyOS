@@ -1,6 +1,10 @@
+import { gateCommandOutcomes } from './metrics';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from './prisma.service';
+import { runWithRlsBypass } from './rls-context';
 import { getEnv } from '../config';
+import { lockBiometricSociety, removeBiometrics } from '../privacy/biometric-privacy';
+import { retentionCutoffs, TOMBSTONE } from '../privacy/privacy-policy';
 
 /**
  * Small, bounded maintenance loop for a pilot deployment. It never opens a
@@ -26,7 +30,12 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer);
   }
 
-  async sweep(): Promise<void> {
+  /** Expiry and retention span every society, so the sweep runs as an RLS bypass. */
+  sweep(): Promise<void> {
+    return runWithRlsBypass('MAINTENANCE_SWEEP', () => this.sweepAllSocieties());
+  }
+
+  private async sweepAllSocieties(): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
@@ -35,6 +44,7 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
         where: { status: { in: ['ISSUED', 'ACKNOWLEDGED'] }, expiresAt: { lt: now } },
         data: { status: 'EXPIRED' },
       });
+      gateCommandOutcomes.labels('expired').inc(expiredCommands.count);
       if (expiredCommands.count > 0) {
         try {
           await this.prisma.securityAlert.create({
@@ -66,14 +76,16 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
           data: { status: 'EXHAUSTED' },
         });
       }
-      // India DPDP Act 2023: Anonymize visitor records past 90-day storage retention window
-      const retentionCutoff = new Date(now.getTime() - 90 * 24 * 3600 * 1000);
+      const env = getEnv();
+      const cutoffs = retentionCutoffs(now, env);
+
+      // India DPDP Act 2023: anonymize visitor records past the retention window
       await this.prisma.visitor.updateMany({
         where: {
-          createdAt: { lt: retentionCutoff },
-          name: { not: 'ANONYMIZED_VISITOR' },
+          createdAt: { lt: cutoffs.visitors },
+          name: { notIn: ['ANONYMIZED_VISITOR', TOMBSTONE] },
           // Visitor rows are reused across visits; keep anyone with a pass still inside the window.
-          passes: { none: { validUntil: { gte: retentionCutoff } } },
+          passes: { none: { validUntil: { gte: cutoffs.visitors } } },
         },
         data: {
           name: 'ANONYMIZED_VISITOR',
@@ -81,9 +93,42 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
         },
       });
 
+      // Purge expired/exhausted/revoked visitor passes past the retention window (default 180 days)
+      const expiredPasses = await this.prisma.visitorPass.findMany({
+        where: {
+          OR: [
+            { status: { in: ['EXPIRED', 'EXHAUSTED'] }, validUntil: { lt: cutoffs.visitors } },
+            {
+              status: 'REVOKED',
+              OR: [
+                { revokedAt: { lt: cutoffs.visitors } },
+                { revokedAt: null, validUntil: { lt: cutoffs.visitors } },
+              ],
+            },
+          ],
+        },
+        select: { id: true },
+        take: 500,
+      });
+      if (expiredPasses.length > 0) {
+        const expiredPassIds = expiredPasses.map((pass) => pass.id);
+        await this.prisma.$transaction(async (tx) => {
+          await tx.$executeRaw`SELECT set_config('societyos.dpdp_redaction', 'on', true)`;
+          await tx.accessEvent.updateMany({
+            where: { passId: { in: expiredPassIds } },
+            data: { passId: null },
+          });
+          await tx.visitorPassUse.deleteMany({
+            where: { passId: { in: expiredPassIds } },
+          });
+          await tx.visitorPass.deleteMany({
+            where: { id: { in: expiredPassIds } },
+          });
+        });
+      }
+
       // Delete credentials of passes expired, exhausted, or revoked more than N days ago (default 30)
-      const retentionDays = getEnv().credentialRetentionDays;
-      const credCutoff = new Date(now.getTime() - retentionDays * 24 * 3600 * 1000);
+      const credCutoff = new Date(now.getTime() - env.credentialRetentionDays * 24 * 3600 * 1000);
       await this.prisma.visitorPassCredential.deleteMany({
         where: {
           pass: {
@@ -96,10 +141,65 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
         },
       });
 
-      await this.prisma.idempotencyRecord.deleteMany({ where: { expiresAt: { lt: now } } });
-      await this.prisma.session.deleteMany({
-        where: { expiresAt: { lt: new Date(now.getTime() - 7 * 24 * 3600 * 1000) } },
+      // Anonymize device events and roll up/purge access events past the event retention window (default 365 days)
+      await this.prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT set_config('societyos.dpdp_redaction', 'on', true)`;
+        await tx.deviceEvent.updateMany({
+          where: { anonymizedAt: null, occurredAt: { lt: cutoffs.events } },
+          data: { payload: {}, anonymizedAt: now },
+        });
+        await tx.$executeRaw`
+          INSERT INTO "AccessEventDailyTotal" ("societyId", day, decision, count)
+          SELECT "societyId", DATE_TRUNC('day', "requestedAt")::date, decision, COUNT(*)::bigint
+          FROM "AccessEvent"
+          WHERE "requestedAt" < ${cutoffs.events}
+          GROUP BY "societyId", DATE_TRUNC('day', "requestedAt")::date, decision
+          ON CONFLICT ("societyId", day, decision)
+          DO UPDATE SET count = "AccessEventDailyTotal".count + EXCLUDED.count`;
+        await tx.accessEvent.deleteMany({ where: { requestedAt: { lt: cutoffs.events } } });
+        await tx.biometricEventReceipt.deleteMany({ where: { createdAt: { lt: cutoffs.events } } });
       });
+
+      await this.prisma.idempotencyRecord.deleteMany({ where: { expiresAt: { lt: cutoffs.idempotency } } });
+      await this.prisma.session.deleteMany({
+        where: {
+          OR: [
+            { expiresAt: { lt: cutoffs.sessions } },
+            { revokedAt: { lt: cutoffs.sessions } },
+          ],
+        },
+      });
+
+      // Remove biometric templates and terminal IDs when consent is withdrawn or membership ends
+      const staleBiometrics = await this.prisma.$queryRaw<{ societyId: string; userId: string }[]>`
+        SELECT DISTINCT b."societyId", b."userId"
+        FROM (
+          SELECT society_id AS "societyId", user_id AS "userId" FROM biometric_templates
+          UNION
+          SELECT "societyId", "userId" FROM "BiometricIdentity"
+        ) b
+        WHERE EXISTS (
+          SELECT 1 FROM "BiometricConsent" c
+          WHERE c."societyId" = b."societyId" AND c."userId" = b."userId" AND c."withdrawnAt" IS NOT NULL
+        )
+        OR NOT EXISTS (
+          SELECT 1 FROM "SocietyMembership" m
+          WHERE m."societyId" = b."societyId" AND m."userId" = b."userId" AND m.status = 'ACTIVE'
+        )
+        OR NOT EXISTS (
+          SELECT 1 FROM "ResidentFlatMembership" f
+          JOIN "Flat" fl ON fl.id = f."flatId"
+          JOIN "Building" bl ON bl.id = fl."buildingId"
+          WHERE bl."societyId" = b."societyId" AND f."userId" = b."userId" AND f."endedAt" IS NULL
+        )
+        ORDER BY 1, 2
+        LIMIT 200`;
+      for (const { societyId, userId } of staleBiometrics) {
+        await this.prisma.$transaction(async (tx) => {
+          await lockBiometricSociety(tx, societyId);
+          await removeBiometrics(tx, societyId, userId, now);
+        });
+      }
 
       // Remove PIN and QR pass link from notifications older than 24 hours (no plaintext credentials).
       // One set-based statement: a capped, unfiltered batch re-read the same rows every sweep

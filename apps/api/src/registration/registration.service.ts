@@ -3,6 +3,7 @@ import { Prisma, VisitorCategory } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { AppException } from '../common/app.exception';
 import { PrismaService } from '../common/prisma.service';
+import { runWithRlsBypass, setRequestSocietyId } from '../common/rls-context';
 import { AuthService } from '../auth/auth.service';
 import { CredentialsService } from '../visitors/credentials.service';
 import { RateLimitService } from '../common/rate-limit.service';
@@ -51,7 +52,7 @@ export class RegistrationService {
   ) {}
 
   async listPublicSocieties() {
-    return this.prisma.society.findMany({
+    return runWithRlsBypass('PUBLIC_SOCIETY_DIRECTORY', () => this.prisma.society.findMany({
       select: {
         id: true,
         name: true,
@@ -59,10 +60,11 @@ export class RegistrationService {
         timezone: true,
       },
       orderBy: { name: 'asc' },
-    });
+    }));
   }
 
   async listPublicFlats(societyId: string) {
+    setRequestSocietyId(societyId);
     const flats = await this.prisma.flat.findMany({
       where: { building: { societyId } },
       include: {
@@ -83,6 +85,7 @@ export class RegistrationService {
   }
 
   async registerUser(dto: RegisterUserDto, userAgent?: string) {
+    setRequestSocietyId(dto.societyId);
     const email = dto.email.toLowerCase().trim();
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
@@ -144,6 +147,14 @@ export class RegistrationService {
         },
       });
 
+      await tx.privacyAcknowledgement.create({
+        data: {
+          userId: user.id,
+          societyId: dto.societyId,
+          version: dto.privacyNoticeVersion,
+        },
+      });
+
       // Require society administrator approval before linking flat ownership or granting pass-generation rights
       // Unauthenticated resident self-registration cannot take over flat ownership directly
 
@@ -157,12 +168,13 @@ export class RegistrationService {
       action: 'USER_REGISTERED',
       entityType: 'User',
       entityId: result.user.id,
-      meta: { email, hasFlat: Boolean(dto.flatId) },
+      meta: { email, hasFlat: Boolean(dto.flatId), privacyNoticeVersion: dto.privacyNoticeVersion },
     }).catch(() => undefined);
 
     return {
       user: this.auth.toSafeUser(result.user),
       tokens: result.tokens,
+      privacyNoticeVersion: dto.privacyNoticeVersion,
       society,
       flat: flatInfo
         ? {
@@ -174,6 +186,7 @@ export class RegistrationService {
   }
 
   async selfRegisterVisitor(dto: SelfRegisterVisitorDto, ip = 'unknown') {
+    setRequestSocietyId(dto.societyId);
     const rateLimitKey = `visitor:self-register:ip:${ip}`;
     const limit = await this.rateLimit.hit(rateLimitKey, publicIpRateLimit(ip, 15, 500), 15 * 60, { failClosed: true });
     if (!limit.allowed) {

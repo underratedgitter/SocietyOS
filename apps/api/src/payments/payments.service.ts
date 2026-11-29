@@ -1,9 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { AuthzService } from '../common/authz.service';
 import { AuditService } from '../common/audit.service';
 import { AppException } from '../common/app.exception';
+import { runWithRlsBypass, setRequestSocietyId } from '../common/rls-context';
 import { NotificationsService } from '../notifications/notifications.service';
 import { getEnv } from '../config';
 import { JwtUser } from '../auth/jwt-auth.guard';
@@ -91,6 +93,7 @@ export class PaymentsService {
     invoiceId: string,
     _dto?: CreateRazorpayOrderDto,
   ) {
+    setRequestSocietyId(societyId);
     const invoice = await this.prisma.maintenanceInvoice.findUnique({
       where: { id: invoiceId },
       include: { flat: true },
@@ -196,6 +199,7 @@ export class PaymentsService {
     invoiceId: string,
     dto: VerifyRazorpayPaymentDto,
   ) {
+    setRequestSocietyId(societyId);
     const invoice = await this.prisma.maintenanceInvoice.findUnique({
       where: { id: invoiceId },
     });
@@ -250,6 +254,14 @@ export class PaymentsService {
     });
   }
 
+  /** Webhooks name an invoice, not a society: bind the request to the invoice's society first. */
+  private async scopeToInvoice(where: Prisma.MaintenanceInvoiceWhereInput): Promise<void> {
+    const owner = await runWithRlsBypass('TENANT_RESOLVE', () =>
+      this.prisma.maintenanceInvoice.findFirst({ where, select: { societyId: true } }),
+    );
+    if (owner) setRequestSocietyId(owner.societyId);
+  }
+
   async handleRazorpayWebhook(rawBody: Buffer | string, signatureHeader?: string) {
     const env = getEnv();
     const rawString = typeof rawBody === 'string' ? rawBody : rawBody.toString('utf8');
@@ -290,6 +302,7 @@ export class PaymentsService {
       const currency = (paymentEntity?.currency || orderEntity?.currency)?.toLowerCase();
 
       // Find invoice
+      if (invoiceId || orderId) await this.scopeToInvoice(invoiceId ? { id: invoiceId } : { gatewayOrderId: orderId });
       let invoice: any = null;
       if (invoiceId) {
         invoice = await this.prisma.maintenanceInvoice.findUnique({ where: { id: invoiceId } });
@@ -353,6 +366,7 @@ export class PaymentsService {
     invoiceId: string,
     dto?: CreateStripePaymentDto,
   ) {
+    setRequestSocietyId(societyId);
     const invoice = await this.prisma.maintenanceInvoice.findUnique({
       where: { id: invoiceId },
       include: { flat: true },
@@ -515,6 +529,7 @@ export class PaymentsService {
     invoiceId: string,
     dto: VerifyStripePaymentDto,
   ) {
+    setRequestSocietyId(societyId);
     const invoice = await this.prisma.maintenanceInvoice.findUnique({
       where: { id: invoiceId },
     });
@@ -646,6 +661,9 @@ export class PaymentsService {
       const amount = obj?.amount;
       const currency = obj?.currency?.toLowerCase();
 
+      if (invoiceId || paymentIntentId) {
+        await this.scopeToInvoice(invoiceId ? { id: invoiceId } : { gatewayOrderId: paymentIntentId });
+      }
       let invoice: any = null;
       if (invoiceId) {
         invoice = await this.prisma.maintenanceInvoice.findUnique({ where: { id: invoiceId } });

@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { loadEnv, resetEnvCacheForTests } from '../src/config/env';
 
 const MANAGED_KEYS = [
@@ -18,12 +19,28 @@ const MANAGED_KEYS = [
   'REDIS_URL',
   'RATE_LIMIT_ENABLED',
   'DATABASE_URL',
+  'MIGRATION_DATABASE_URL',
   'POSTGRES_PASSWORD',
   'APP_BASE_URL',
   'CORS_ORIGINS',
   'MQTT_PASSWORD',
+  'MQTT_URL',
+  'MQTT_USERNAME',
+  'DEVICE_SECRET_ENC_KEY',
   'MQTT_TLS_REJECT_UNAUTHORIZED',
   'STRIPE_SECRET_KEY',
+  'OIDC_ISSUER_URL',
+  'OIDC_CLIENT_ID',
+  'OIDC_CLIENT_SECRET',
+  'OIDC_REDIRECT_URL',
+  'OIDC_SCOPES',
+  'OIDC_DISPLAY_NAME',
+  'OIDC_ALLOWED_EMAIL_DOMAINS',
+  'VISITOR_RETENTION_DAYS',
+  'EVENT_RETENTION_DAYS',
+  'EXPIRED_SESSION_RETENTION_DAYS',
+  'EXPIRED_IDEMPOTENCY_RETENTION_DAYS',
+  'ERASURE_COOLING_OFF_DAYS',
 ] as const;
 
 describe('loadEnv notification provider validation', () => {
@@ -46,6 +63,25 @@ describe('loadEnv notification provider validation', () => {
     resetEnvCacheForTests();
   });
 
+  it('defaults to the documented privacy periods and allows zero-day cooling-off', () => {
+    expect(loadEnv()).toMatchObject({ visitorRetentionDays: 180, eventRetentionDays: 365,
+      expiredSessionRetentionDays: 7, expiredIdempotencyRetentionDays: 0, erasureCoolingOffDays: 7 });
+    process.env.ERASURE_COOLING_OFF_DAYS = '0';
+    resetEnvCacheForTests();
+    expect(loadEnv().erasureCoolingOffDays).toBe(0);
+  });
+
+  it.each([
+    ['VISITOR_RETENTION_DAYS', '0'],
+    ['EVENT_RETENTION_DAYS', '1.5'],
+    ['EXPIRED_SESSION_RETENTION_DAYS', '-1'],
+    ['EXPIRED_IDEMPOTENCY_RETENTION_DAYS', '36501'],
+    ['ERASURE_COOLING_OFF_DAYS', '-1'],
+  ])('validates the privacy period %s', (key, value) => {
+    process.env[key] = value;
+    expect(() => loadEnv()).toThrow(key);
+  });
+
   function useProduction(): void {
     process.env.NODE_ENV = 'production';
     process.env.WEB_URL = 'https://society.example.com';
@@ -55,6 +91,57 @@ describe('loadEnv notification provider validation', () => {
     process.env.DATABASE_URL = 'postgresql://u:fixture-db-password@postgres:5432/db';
   }
 
+  function configureOidc() {
+    Object.assign(process.env, {
+      OIDC_ISSUER_URL: 'https://login.identity-provider.test-company.com/realm',
+      OIDC_CLIENT_ID: 'societyos-client',
+      OIDC_CLIENT_SECRET: 'client-secret-for-tests',
+      OIDC_REDIRECT_URL: new URL('/login/oidc', process.env.WEB_URL || 'http://localhost:3000').href,
+    });
+  }
+
+  it('disables OIDC when it is unconfigured', () => {
+    expect(loadEnv().oidc).toBeUndefined();
+  });
+
+  it('rejects a partial OIDC configuration', () => {
+    process.env.OIDC_DISPLAY_NAME = 'Company SSO';
+    expect(() => loadEnv()).toThrow('OIDC_ISSUER_URL');
+  });
+
+  it('loads OIDC defaults and normalizes an email domain allow-list', () => {
+    configureOidc();
+    process.env.REDIS_URL = 'redis://localhost:6379';
+    process.env.OIDC_ALLOWED_EMAIL_DOMAINS = 'Example.com, sub.example.com';
+    expect(loadEnv().oidc).toMatchObject({
+      scopes: 'openid email profile', displayName: 'Single sign-on',
+      allowedEmailDomains: ['example.com', 'sub.example.com'],
+    });
+  });
+
+  it.each([
+    ['OIDC_SCOPES', 'email profile'],
+    ['OIDC_ALLOWED_EMAIL_DOMAINS', '*.example.com'],
+    ['OIDC_REDIRECT_URL', 'https://external.test-company.com/login/oidc'],
+    ['OIDC_REDIRECT_URL', 'https://society.test-company.com/login/oidc?next=https://external.test-company.com'],
+    ['OIDC_ISSUER_URL', 'https://example.com/oauth'],
+    ['OIDC_ISSUER_URL', 'https://YOUR_TENANT.okta.com'],
+    ['OIDC_ISSUER_URL', 'http://login.test-company.com'],
+    ['OIDC_REDIRECT_URL', 'http://society.example.com/login/oidc'],
+    ['OIDC_CLIENT_SECRET', 'replace-with-client-secret'],
+  ])('rejects invalid production OIDC %s (%s)', (key, value) => {
+    useProduction();
+    process.env.WEB_URL = 'https://society.test-company.com';
+    configureOidc();
+    process.env[key] = value;
+    expect(() => loadEnv()).toThrow(key);
+  });
+
+  it('requires Redis for one-time OIDC transactions', () => {
+    configureOidc();
+    expect(() => loadEnv()).toThrow('REDIS_URL');
+  });
+
   it.each([
     ['JWT_ACCESS_SECRET', 'replace-with-at-least-32-random-characters'],
     ['CREDENTIAL_HMAC_KEY', 'replace-with-at-least-32-random-characters'],
@@ -62,11 +149,71 @@ describe('loadEnv notification provider validation', () => {
     ['DATABASE_URL', 'postgresql://societyos:societyos@postgres:5432/societyos'],
     ['REDIS_URL', 'redis://:replace-with-a-redis-password@redis:6379'],
     ['MQTT_PASSWORD', 'replace-with-a-broker-password'],
+    ['JWT_ACCESS_SECRET', 'changeme-changeme-changeme-changeme'],
+    ['CREDENTIAL_HMAC_KEY', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'],
+    ['DEVICE_SECRET_ENC_KEY', Buffer.alloc(32).toString('base64')],
+    ['DATABASE_URL', 'https://db.invalid/database'],
+    ['MIGRATION_DATABASE_URL', 'postgresql://societyos:societyos@postgres:5432/db'],
+    ['MIGRATION_DATABASE_URL', 'https://db.invalid/database'],
+    ['MQTT_URL', 'mqtt://user:replace-with-a-password@broker.invalid:1883'],
+    ['MQTT_URL', 'mqtt://broker.invalid:1883'],
     ['STRIPE_SECRET_KEY', 'replace-with-a-provider-key'],
   ])('rejects an unchanged example or development credential for %s', (key, value) => {
     useProduction();
     process.env[key] = value;
     expect(() => loadEnv()).toThrow(key);
+  });
+
+  describe('MIGRATION_DATABASE_URL', () => {
+    const ownerUrl = 'postgresql://societyos:fixture-owner-password@postgres:5432/db';
+    const appUrl = 'postgresql://societyos_app:fixture-app-password@postgres:5432/db';
+    let warn: jest.SpyInstance;
+
+    beforeEach(() => {
+      warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    });
+
+    afterEach(() => warn.mockRestore());
+
+    const rlsWarnings = () => warn.mock.calls.filter(([message]) => String(message).includes('Row-level security'));
+
+    it('falls back to DATABASE_URL when unset', () => {
+      process.env.DATABASE_URL = appUrl;
+      expect(loadEnv()).toMatchObject({ databaseUrl: appUrl, migrationDatabaseUrl: appUrl });
+    });
+
+    it('keeps existing production deployments starting without it, with a warning', () => {
+      useProduction();
+      expect(loadEnv().migrationDatabaseUrl).toBe(process.env.DATABASE_URL);
+      expect(rlsWarnings()).toHaveLength(1);
+    });
+
+    it('accepts a separate owner role for the same database without warning', () => {
+      useProduction();
+      process.env.DATABASE_URL = appUrl;
+      process.env.MIGRATION_DATABASE_URL = ` ${ownerUrl} `;
+      expect(loadEnv()).toMatchObject({ databaseUrl: appUrl, migrationDatabaseUrl: ownerUrl });
+      expect(rlsWarnings()).toHaveLength(0);
+    });
+
+    it('warns in production when both URLs use the same role', () => {
+      useProduction();
+      process.env.DATABASE_URL = ownerUrl;
+      process.env.MIGRATION_DATABASE_URL = ownerUrl;
+      loadEnv();
+      expect(rlsWarnings()).toHaveLength(1);
+    });
+
+    it.each([
+      ['another host', 'postgresql://societyos:fixture-owner-password@other:5432/db'],
+      ['another database', 'postgresql://societyos:fixture-owner-password@postgres:5432/other'],
+      ['another schema', 'postgresql://societyos:fixture-owner-password@postgres:5432/db?schema=tenant'],
+    ])('rejects an owner URL for %s in production', (_label, url) => {
+      useProduction();
+      process.env.DATABASE_URL = appUrl;
+      process.env.MIGRATION_DATABASE_URL = url;
+      expect(() => loadEnv()).toThrow('MIGRATION_DATABASE_URL must point at the same database');
+    });
   });
 
   it('rejects the unauthenticated development Redis URL in production', () => {
@@ -98,6 +245,19 @@ describe('loadEnv notification provider validation', () => {
       expect(() => loadEnv()).toThrow(key);
     },
   );
+
+  it('accepts a production mqtts URL with separate credentials and verification enabled', () => {
+    useProduction();
+    process.env.MQTT_URL = 'mqtts://broker.example.com:8883';
+    process.env.MQTT_USERNAME = 'societyos-api';
+    process.env.MQTT_PASSWORD = 'broker-fixture-credential';
+
+    expect(loadEnv()).toMatchObject({
+      mqttUrl: 'mqtts://broker.example.com:8883',
+      mqttUsername: 'societyos-api',
+      mqttTlsRejectUnauthorized: true,
+    });
+  });
 
   it('defaults both providers to mock when unset', () => {
     const env = loadEnv();

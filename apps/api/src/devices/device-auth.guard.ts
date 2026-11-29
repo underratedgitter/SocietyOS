@@ -1,5 +1,6 @@
 import { CanActivate, ExecutionContext, Injectable } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
+import { runWithRlsBypass, setRequestSocietyId } from '../common/rls-context';
 import { AppException } from '../common/app.exception';
 import { AuthedRequest } from '../auth/jwt-auth.guard';
 import { sha256 } from '../common/crypto.util';
@@ -19,16 +20,17 @@ export class DeviceAuthGuard implements CanActivate {
       throw AppException.unauthorized('DEVICE_UNAUTHENTICATED', 'Device authentication required');
     }
 
-    const credential = await this.prisma.deviceCredential.findUnique({
+    const credential = await runWithRlsBypass('DEVICE_AUTH', () => this.prisma.deviceCredential.findUnique({
       where: { tokenHash: sha256(token) },
       include: { device: true },
-    });
+    }));
     if (!credential || credential.revokedAt) {
       throw AppException.unauthorized('DEVICE_UNAUTHENTICATED', 'Device authentication required');
     }
     if (credential.device.status !== 'ACTIVE') {
       throw AppException.unauthorized('DEVICE_DISABLED', 'This device is disabled');
     }
+    setRequestSocietyId(credential.device.societyId);
     request.device = {
       id: credential.device.id,
       deviceUid: credential.device.deviceUid,

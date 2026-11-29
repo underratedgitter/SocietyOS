@@ -1,0 +1,114 @@
+name: Release images
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Resolve release tags
+        id: release
+        shell: bash
+        run: |
+          number='(0|[1-9][0-9]*)'
+          identifier="(${number}|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+          semver="^v${number}\.${number}\.${number}(-${identifier}(\.${identifier})*)?$"
+          if [[ "$GITHUB_REF_TYPE" != tag || ! "$GITHUB_REF_NAME" =~ $semver || ${#GITHUB_REF_NAME} -gt 129 ]]; then
+            echo "::error::Select a vMAJOR.MINOR.PATCH tag with an optional prerelease suffix and no build metadata."
+            exit 1
+          fi
+          {
+            printf 'namespace=ghcr.io/%s\n' "$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')"
+            echo "version=${GITHUB_REF_NAME#v}"
+            echo "revision=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Sign in to GHCR
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build API and upload by digest
+        id: api
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          platforms: linux/amd64
+          outputs: type=image,name=${{ steps.release.outputs.namespace }}/societyos-api,push-by-digest=true,name-canonical=true,push=true
+          sbom: true
+          provenance: mode=max
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.release.outputs.revision }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+
+      - name: Build web and upload by digest
+        id: web
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          platforms: linux/amd64
+          outputs: type=image,name=${{ steps.release.outputs.namespace }}/societyos-web,push-by-digest=true,name-canonical=true,push=true
+          sbom: true
+          provenance: mode=max
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.release.outputs.revision }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+
+      - name: Scan both images for critical vulnerabilities
+        env:
+          NAMESPACE: ${{ steps.release.outputs.namespace }}
+          API_DIGEST: ${{ steps.api.outputs.digest }}
+          WEB_DIGEST: ${{ steps.web.outputs.digest }}
+          # Trivy 0.76.2
+          TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+        run: |
+          scan() {
+            local service="$1" digest="$2"
+            docker run --rm --name "obs-release-scan-$service" \
+              -v "$HOME/.docker/config.json:/root/.docker/config.json:ro" \
+              "$TRIVY_IMAGE" image --image-src remote --platform linux/amd64 \
+              --scanners vuln --severity CRITICAL --exit-code 1 -- "${NAMESPACE}/societyos-${service}@${digest}"
+          }
+          result=0
+          scan api "$API_DIGEST" || result=1
+          scan web "$WEB_DIGEST" || result=1
+          exit "$result"
+
+      - name: Publish semver and commit tags for scanned digests
+        env:
+          NAMESPACE: ${{ steps.release.outputs.namespace }}
+          VERSION: ${{ steps.release.outputs.version }}
+          REVISION: ${{ steps.release.outputs.revision }}
+          API_DIGEST: ${{ steps.api.outputs.digest }}
+          WEB_DIGEST: ${{ steps.web.outputs.digest }}
+        run: |
+          publish() {
+            local image="$1" digest="$2"
+            docker buildx imagetools create --tag "$image:$VERSION" --tag "$image:$REVISION" "$image@$digest"
+            printf -- '- %s@%s\n' "$image" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          }
+          publish "${NAMESPACE}/societyos-api" "$API_DIGEST"
+          publish "${NAMESPACE}/societyos-web" "$WEB_DIGEST"

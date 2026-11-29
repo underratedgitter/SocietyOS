@@ -2,6 +2,7 @@ import { Controller, Get, Res } from '@nestjs/common';
 import { Response } from 'express';
 import { PrismaService } from './common/prisma.service';
 import { RateLimitService } from './common/rate-limit.service';
+import { runWithRlsBypass } from './common/rls-context';
 import { MqttService } from './devices/mqtt.service';
 import { getEnv } from './config';
 
@@ -35,9 +36,9 @@ export class HealthController {
     components.mqtt = this.mqtt.connected ? 'ok' : 'degraded';
 
     try {
-      const failedCount = await this.prisma.notification.count({
+      const failedCount = await runWithRlsBypass('OUTBOX_METRICS', () => this.prisma.notification.count({
         where: { status: 'FAILED' },
-      });
+      }));
       components.notificationsOutbox = failedCount > 50 ? 'alert_deadletters' : 'ok';
     } catch {
       components.notificationsOutbox = 'unknown';

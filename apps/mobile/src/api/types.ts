@@ -204,6 +204,12 @@ export interface RegisterUserRequest {
   relationship?: 'OWNER' | 'TENANT' | 'FAMILY';
 }
 
+export interface PrivacyNotice {
+  version: string;
+  /** Web path of the notice, relative to the site origin. */
+  path: string;
+}
+
 export interface RegisterUserResponse {
   user: User;
   expiresIn: number;

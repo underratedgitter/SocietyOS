@@ -94,6 +94,7 @@ test('resident registration does not submit the previous society flat when the n
   await page.fill('#reg-email', 'new@example.dev');
   await page.fill('#reg-password', 'long-enough-pass');
   await page.fill('#reg-confirm', 'long-enough-pass');
+  await page.check('#reg-privacy');
   await page.getByRole('button', { name: /Complete Registration/ }).click();
 
   await expect.poll(() => submitted).not.toBeNull();

@@ -6,6 +6,7 @@ import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AuthedRequest } from '../auth/jwt-auth.guard';
 import { DeviceAuthGuard } from '../devices/device-auth.guard';
 import { PrismaService } from '../common/prisma.service';
+import { runWithRlsBypass } from '../common/rls-context';
 import { AuthzService } from '../common/authz.service';
 import { RateLimitService } from '../common/rate-limit.service';
 import { AppException } from '../common/app.exception';
@@ -96,10 +97,10 @@ export class AccessController {
   @HttpCode(200)
   @ApiBearerAuth()
   async manualVerify(@Req() req: AuthedRequest, @Body() dto: ManualVerifyDto) {
-    const accessPoint = await this.prisma.accessPoint.findUnique({
+    const accessPoint = await runWithRlsBypass('TENANT_RESOLVE', () => this.prisma.accessPoint.findUnique({
       where: { id: dto.accessPointId },
       select: { id: true, societyId: true },
-    });
+    }));
     if (!accessPoint) {
       throw AppException.forbidden('WRONG_ACCESS_POINT', 'Access point not found');
     }
@@ -122,10 +123,10 @@ export class AccessController {
   @HttpCode(200)
   @ApiBearerAuth()
   async emergencyOverride(@Req() req: AuthedRequest, @Body() dto: EmergencyOverrideDto) {
-    const accessPoint = await this.prisma.accessPoint.findUnique({
+    const accessPoint = await runWithRlsBypass('TENANT_RESOLVE', () => this.prisma.accessPoint.findUnique({
       where: { id: dto.accessPointId },
       select: { id: true, societyId: true },
-    });
+    }));
     if (!accessPoint) {
       throw AppException.forbidden('WRONG_ACCESS_POINT', 'Access point not found');
     }
@@ -144,10 +145,10 @@ export class AccessController {
   @HttpCode(200)
   @ApiBearerAuth()
   async emergencyReset(@Req() req: AuthedRequest, @Body() dto: EmergencyOverrideDto) {
-    const accessPoint = await this.prisma.accessPoint.findUnique({
+    const accessPoint = await runWithRlsBypass('TENANT_RESOLVE', () => this.prisma.accessPoint.findUnique({
       where: { id: dto.accessPointId },
       select: { id: true, societyId: true },
-    });
+    }));
     if (!accessPoint) {
       throw AppException.forbidden('WRONG_ACCESS_POINT', 'Access point not found');
     }

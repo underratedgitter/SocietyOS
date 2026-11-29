@@ -2,9 +2,9 @@ process.env.RATE_LIMIT_ENABLED = 'false';
 process.env.MQTT_URL = '';
 
 import { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import request from 'supertest';
-import { PrismaService } from '../../src/common/prisma.service';
 import {
   Agent,
   USERS,
@@ -13,13 +13,12 @@ import {
   createTestApp,
   createTestFlat,
   login,
-  provisionDevice,
-} from './support';
+  provisionDevice, createOwnerPrisma } from './support';
 
 describe('Device lifecycle and controller-outage handling (integration)', () => {
   let app: INestApplication;
   let server: ReturnType<INestApplication['getHttpServer']>;
-  let prisma: PrismaService;
+  let prisma: PrismaClient;
   let admin: Agent;
   let resident: Agent;
 
@@ -35,7 +34,7 @@ describe('Device lifecycle and controller-outage handling (integration)', () => 
   beforeAll(async () => {
     app = await createTestApp();
     server = app.getHttpServer();
-    prisma = app.get(PrismaService);
+    prisma = createOwnerPrisma();
 
     admin = request.agent(server);
     await login(admin, USERS.adminA);
@@ -117,6 +116,7 @@ describe('Device lifecycle and controller-outage handling (integration)', () => 
         .catch(() => undefined);
     }
     await app.close();
+    await prisma?.$disconnect();
   });
 
   function deviceCall(method: 'get' | 'post', path: string, token = deviceToken) {

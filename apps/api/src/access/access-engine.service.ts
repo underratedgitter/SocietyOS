@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as crypto from 'crypto';
 import { CredentialType, Prisma } from '@prisma/client';
+import { accessDecisions, gateCommandOutcomes } from '../common/metrics';
 import { AppException } from '../common/app.exception';
 import { PrismaService } from '../common/prisma.service';
 import { CredentialsService } from '../visitors/credentials.service';
@@ -59,7 +60,7 @@ type AuthorizedOutcome = {
   redemptionId: string;
   expiresAt: Date;
   passId: string;
-  hostUserId: string;
+  hostUserId: string | null;
   visitorName: string;
   societyId: string;
   deviceId?: string;
@@ -86,6 +87,12 @@ export class AccessEngineService {
   ) {}
 
   async verify(ctx: VerifyContext): Promise<VerifyResponse> {
+    const response = await this.evaluate(ctx);
+    accessDecisions.inc({ decision: response.decision, source: ctx.source });
+    return response;
+  }
+
+  private async evaluate(ctx: VerifyContext): Promise<VerifyResponse> {
     const actor = ctx.deviceId ?? ctx.actorUserId ?? 'anon';
     const idemKey = `access-verify:${actor}:${ctx.requestId}`;
     const credentialHash = this.credentials.hash(ctx.credential);
@@ -189,15 +196,17 @@ export class AccessEngineService {
       }
     }
 
-    await this.notifications
-      .notifyGateArrival({
-        societyId: outcome.societyId,
-        hostUserId: outcome.hostUserId,
-        visitorName: outcome.visitorName,
-        accessPointName: outcome.accessPointName,
-        flatNumber: outcome.flatNumber,
-      })
-      .catch((error) => this.logger.warn(`Notification enqueue failed: ${String(error)}`));
+    if (outcome.hostUserId) {
+      await this.notifications
+        .notifyGateArrival({
+          societyId: outcome.societyId,
+          hostUserId: outcome.hostUserId,
+          visitorName: outcome.visitorName,
+          accessPointName: outcome.accessPointName,
+          flatNumber: outcome.flatNumber,
+        })
+        .catch((error) => this.logger.warn(`Notification enqueue failed: ${String(error)}`));
+    }
 
     return response;
   }
@@ -511,8 +520,8 @@ export class AccessEngineService {
     ctx: VerifyContext,
     idemKey: string,
   ): Promise<VerifyResponse> {
-    return this.prisma.$transaction(async (tx) => {
-      await tx.gateCommand.updateMany({
+    const result = await this.prisma.$transaction(async (tx) => {
+      const expired = await tx.gateCommand.updateMany({
         where: { id: outcome.commandId, status: 'ISSUED' },
         data: { status: 'EXPIRED' },
       });
@@ -545,8 +554,10 @@ export class AccessEngineService {
         where: { key: idemKey },
         data: { responseBody: response as unknown as Prisma.InputJsonValue },
       });
-      return response;
+      return { response, expired: expired.count };
     });
+    gateCommandOutcomes.labels('failed').inc(result.expired);
+    return result.response;
   }
 
   private async denyImmediate(

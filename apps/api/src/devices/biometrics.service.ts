@@ -1,9 +1,12 @@
+import { gateCommandOutcomes } from '../common/metrics';
 import * as crypto from 'crypto';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../common/audit.service';
 import { AppException } from '../common/app.exception';
+import { runWithRlsBypass } from '../common/rls-context';
+import { getEnv } from '../config';
 import { GateAdapterFactory } from './adapters/gate-adapter.factory';
 import { MqttService } from './mqtt.service';
 import { encryptDeviceSecret } from '../common/crypto.util';
@@ -61,7 +64,9 @@ export class BiometricsService implements OnModuleInit {
       // DPDP Act 2023 Compliance:
       // Only preload explicitly consented and persisted biometric records.
       // Automatic boot-time consent synthesis is removed to prevent unlawful data processing.
-      const persistedTemplates = await this.prisma.biometricTemplate.findMany();
+      const persistedTemplates = await runWithRlsBypass('BIOMETRIC_TEMPLATE_PRELOAD', () =>
+        this.prisma.biometricTemplate.findMany(),
+      );
       for (const tmpl of persistedTemplates) {
         this.templateRegistry.set(`${tmpl.societyId}:${tmpl.templateHash}`, {
           userId: tmpl.userId,
@@ -106,6 +111,16 @@ export class BiometricsService implements OnModuleInit {
       throw AppException.notFound(
         'RESIDENT_NOT_FOUND',
         'Resident is not an active member of this society',
+      );
+    }
+
+    const consent = await this.prisma.biometricConsent.findUnique({
+      where: { societyId_userId: { societyId, userId: dto.userId } },
+    });
+    if (!consent || consent.withdrawnAt) {
+      throw AppException.unprocessable(
+        'BIOMETRIC_CONSENT_REQUIRED',
+        'The resident must grant biometric consent first',
       );
     }
 
@@ -277,6 +292,30 @@ export class BiometricsService implements OnModuleInit {
       };
     }
 
+    const activeConsent = await this.prisma.biometricConsent.findUnique({
+      where: { societyId_userId: { societyId, userId: enrollment.userId } },
+    });
+    if (!activeConsent || activeConsent.withdrawnAt) {
+      this.templateRegistry.delete(key);
+      const denialEvent = await this.prisma.accessEvent.create({
+        data: {
+          societyId,
+          accessPointId: dto.accessPointId,
+          decision: 'DENIED',
+          reasonCode: 'BIOMETRIC_CONSENT_WITHDRAWN',
+          source: 'BIOMETRIC_READER',
+          deviceId: origin?.deviceId,
+          requestId: origin?.requestId,
+          meta: { userId: enrollment.userId },
+        },
+      });
+      return {
+        decision: 'DENIED' as const,
+        reasonCode: 'BIOMETRIC_CONSENT_WITHDRAWN',
+        accessEventId: denialEvent.id,
+      };
+    }
+
     // Verify resident still lives in THIS society: an active flat elsewhere must not open this gate.
     const resident = await this.prisma.user.findUnique({
       where: { id: enrollment.userId },
@@ -342,9 +381,10 @@ export class BiometricsService implements OnModuleInit {
       } catch (cmdErr: unknown) {
         const errorMsg = cmdErr instanceof Error ? cmdErr.message : String(cmdErr);
         this.logger.warn(`Biometric GateCommand/MQTT dispatch failed: ${errorMsg}`);
-        await this.prisma.gateCommand.updateMany({
+        const expired = await this.prisma.gateCommand.updateMany({
           where: { id: commandIdBio, status: 'ISSUED' }, data: { status: 'EXPIRED' },
         });
+        gateCommandOutcomes.labels('failed').inc(expired.count);
         gateCommand = { status: 'FAILED', error: errorMsg };
       }
     } else {
@@ -694,12 +734,28 @@ export class BiometricsService implements OnModuleInit {
     return adapter.getTelemetry();
   }
 
+  evictUser(societyId: string, userId: string): void {
+    for (const [key, entry] of this.templateRegistry.entries()) {
+      if (entry.societyId === societyId && entry.userId === userId) {
+        this.templateRegistry.delete(key);
+      }
+    }
+  }
+
+  evictAllForUser(userId: string): void {
+    for (const [key, entry] of this.templateRegistry.entries()) {
+      if (entry.userId === userId) {
+        this.templateRegistry.delete(key);
+      }
+    }
+  }
+
   async getDpdpComplianceReport(societyId: string) {
     const totalAccessEvents = await this.prisma.accessEvent.count({ where: { societyId } });
     const totalAuditLogs = await this.prisma.auditLog.count({ where: { societyId } });
-    const enrolledBiometrics = Array.from(this.templateRegistry.values()).filter(
-      (t) => t.societyId === societyId,
-    ).length;
+    const enrolledBiometrics = typeof this.prisma.biometricTemplate.count === 'function'
+      ? await this.prisma.biometricTemplate.count({ where: { societyId } })
+      : Array.from(this.templateRegistry.values()).filter((t) => t.societyId === societyId).length;
 
     return {
       societyId,
@@ -719,7 +775,7 @@ export class BiometricsService implements OnModuleInit {
     };
   }
 
-  async anonymizeExpiredVisitorData(societyId: string, daysRetention = 90) {
+  async anonymizeExpiredVisitorData(societyId: string, daysRetention = getEnv().visitorRetentionDays) {
     const cutoff = new Date(Date.now() - daysRetention * 24 * 3600 * 1000);
 
     // Visitor rows are reused for repeat visits, so createdAt alone is not the retention clock:

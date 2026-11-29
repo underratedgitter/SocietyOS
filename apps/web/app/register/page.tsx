@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { ArrowLeft, Check, KeyRound, ShieldCheck, Users } from 'lucide-react';
+import { LegalFooter } from '@/components/legal-footer';
 import { UserRegistrationForm } from '@/features/user-registration';
 
 export default function RegisterPage() {
@@ -89,6 +90,8 @@ export default function RegisterPage() {
               </Link>
             </div>
           </div>
+
+          <LegalFooter compact />
         </div>
       </section>
     </main>

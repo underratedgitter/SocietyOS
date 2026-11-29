@@ -5,6 +5,7 @@ import { RateLimitService } from '../common/rate-limit.service';
 import { AppException } from '../common/app.exception';
 import { setAuthCookies } from '../auth/cookie.helper';
 import { paramStr } from '../common/params';
+import { PRIVACY_NOTICE_VERSION } from '../privacy/privacy-policy';
 import { RegisterUserDto, SelfRegisterVisitorDto } from './registration.dto';
 import { publicIpRateLimit, RegistrationService } from './registration.service';
 
@@ -15,6 +16,12 @@ export class RegistrationController {
     private readonly registrationService: RegistrationService,
     private readonly rateLimit: RateLimitService,
   ) {}
+
+  /** Lets clients (notably shipped mobile builds) acknowledge the notice version currently in force. */
+  @Get('public/privacy-notice')
+  privacyNotice() {
+    return { version: PRIVACY_NOTICE_VERSION, path: '/privacy' };
+  }
 
   @Get('public/societies')
   async listSocieties() {
@@ -48,6 +55,7 @@ export class RegistrationController {
     return {
       user: result.user,
       expiresIn: result.tokens.expiresIn,
+      privacyNoticeVersion: result.privacyNoticeVersion,
       society: result.society,
       flat: result.flat,
       ...(isMobileClient

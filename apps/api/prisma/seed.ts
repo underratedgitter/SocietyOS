@@ -8,7 +8,7 @@ if (process.env.NODE_ENV === 'production') {
   throw new Error('Demo seed is disabled in production');
 }
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ datasourceUrl: process.env.MIGRATION_DATABASE_URL?.trim() || process.env.DATABASE_URL });
 const env = getEnv();
 const DEMO_PASSWORD = 'Society#2026';
 
@@ -340,6 +340,19 @@ async function main() {
   }
 
   const demoBiometricHash = '6988d91038b8bdf0c0c39ee90cff9457c5beeb8d6d24c5a1ae01f0b81aeb7772';
+  await prisma.biometricConsent.upsert({
+    where: { societyId_userId: { societyId: societyA.id, userId: residentsA[0].user.id } },
+    create: {
+      societyId: societyA.id,
+      userId: residentsA[0].user.id,
+      version: '2026-11-30-biometric-1',
+      grantedAt: new Date(),
+    },
+    update: {
+      version: '2026-11-30-biometric-1',
+      withdrawnAt: null,
+    },
+  });
   await prisma.biometricTemplate.upsert({
     where: { templateHash: demoBiometricHash },
     create: {

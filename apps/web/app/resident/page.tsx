@@ -5,6 +5,8 @@ import { QRCodeSVG } from 'qrcode.react';
 import {
   Ban,
   Bell,
+  BarChart3,
+  Wallet,
   Calendar,
   CalendarPlus,
   Check,
@@ -40,6 +42,7 @@ import { AppShell, type NavItem } from '@/components/app-shell';
 import { Badge, CredentialReveal, EmptyState, Modal, PassBadge, Toast, errorMessage } from '@/components/ui';
 import { PassForm } from '@/components/pass-form';
 import { PwaInstallPrompt } from '@/components/pwa-install-prompt';
+import { ResidentPrivacySection } from '@/components/resident-privacy';
 import {
   ResidentNoticeBoard,
   ResidentMaintenance,
@@ -48,12 +51,17 @@ import {
 } from '@/components/community-tabs';
 import { RelativesManagementView } from '@/features/relatives-management';
 
+import { Polls } from '@/components/polls';
+import { Expenses } from '@/components/expenses';
+
 const NAV: NavItem[] = [
   { id: 'visitors', label: 'Visitors', icon: Ticket },
   { id: 'relatives', label: 'Relatives & Family', icon: Users },
   { id: 'announcements', label: 'Notice board', icon: Bell },
   { id: 'tickets', label: 'Maintenance', icon: Wrench },
   { id: 'amenities', label: 'Amenities', icon: Calendar },
+  { id: 'polls', label: 'Polls', icon: BarChart3 },
+  { id: 'expenses', label: 'Expenses', icon: Wallet },
   { id: 'billing', label: 'Dues & Bills', icon: CreditCard },
   { id: 'home', label: 'My home', icon: Home },
 ];
@@ -242,7 +250,7 @@ function ResidentWorkspace() {
                         ? 'Amenities'
                         : tab === 'billing'
                           ? 'Dues & Invoices'
-                          : 'My home'}
+                          : NAV.find((item) => item.id === tab)?.label}
             </h1>
             <p className="page-sub">
               {tab === 'visitors'
@@ -257,7 +265,11 @@ function ResidentWorkspace() {
                         ? 'Reserve clubhouses, tennis courts, and recreational amenities.'
                         : tab === 'billing'
                           ? 'View society maintenance charges, past receipts, and settle outstanding balances.'
-                          : 'Your household, hosted flats and the gates a visitor pass can open.'}
+                          : tab === 'polls'
+                            ? 'Vote in polls for your flat and view published results.'
+                            : tab === 'expenses'
+                              ? 'View monthly maintenance income and society expenses.'
+                              : 'Your household, hosted flats and the gates a visitor pass can open.'}
             </p>
           </div>
           <div className="head-actions">
@@ -315,9 +327,12 @@ function ResidentWorkspace() {
           <HomeTab
             flatLabel={flat ? `${flat.building.name} · ${flat.flatNumber}` : '—'}
             relationship={flat?.relationship}
+            societyId={societyId}
             societyName={society?.name ?? '—'}
+            timezone={society?.timezone}
             household={household}
             accessPoints={accessPoints}
+            onNotify={notify}
           />
         ) : tab === 'relatives' ? (
           <RelativesManagementView flatId={flatId} societyId={societyId} />
@@ -329,6 +344,10 @@ function ResidentWorkspace() {
           <ResidentAmenities societyId={societyId} flatId={flatId} />
         ) : tab === 'billing' ? (
           <ResidentInvoicesView societyId={societyId} />
+        ) : tab === 'polls' && flat ? (
+          <Polls key={flatId} societyId={societyId} flatId={flatId} />
+        ) : tab === 'expenses' && society ? (
+          <Expenses key={societyId} societyId={societyId} timezone={society.timezone} />
         ) : (
           <>
             <div className="stat-rail">
@@ -736,23 +755,22 @@ function IssuedPassModal({
 function HomeTab({
   flatLabel,
   relationship,
+  societyId,
   societyName,
+  timezone,
   household,
   accessPoints,
+  onNotify,
 }: {
   flatLabel: string;
   relationship?: string;
+  societyId: string;
   societyName: string;
+  timezone?: string;
   household: HouseholdMember[];
   accessPoints: AccessPoint[];
+  onNotify: (message: string, error?: boolean) => void;
 }) {
-  const [bioSimulated, setBioSimulated] = useState(false);
-
-  function testBiometricPing() {
-    setBioSimulated(true);
-    setTimeout(() => setBioSimulated(false), 3000);
-  }
-
   return (
     <>
       <section className="section-gap split">
@@ -811,48 +829,7 @@ function HomeTab({
         </div>
       </section>
 
-      {/* Biometric Resident Access Profile */}
-      <section className="section-gap panel">
-        <div className="panel-head">
-          <h2 className="panel-title">Resident Biometric Access Profile</h2>
-          <Badge tone="online">Hardware Active</Badge>
-        </div>
-        <div className="panel-body">
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 16 }}>
-            <div style={{ padding: 14, background: 'var(--fog)', border: '1px solid var(--line)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong>Face Recognition Template</strong>
-                <Badge tone="online">Enrolled</Badge>
-              </div>
-              <p className="tiny muted" style={{ marginTop: 6 }}>
-                Stored securely on local edge controller (Suprema / ZKTeco device memory). Liveness PAD active.
-              </p>
-            </div>
-            <div style={{ padding: 14, background: 'var(--fog)', border: '1px solid var(--line)' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong>Fingerprint Sensor Matching</strong>
-                <Badge tone="online">Active</Badge>
-              </div>
-              <p className="tiny muted" style={{ marginTop: 6 }}>
-                Primary index & thumb templates cached on entrance turnstiles and vehicle boom barriers.
-              </p>
-            </div>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 16, flexWrap: 'wrap', gap: 10 }}>
-            <span className="tiny muted" style={{ maxWidth: '60ch' }}>
-              In compliance with DPDP Act 2023, biometric templates are processed locally on device hardware and never transmitted to the public internet.
-            </span>
-            <button
-              type="button"
-              className="btn btn-small btn-primary"
-              onClick={testBiometricPing}
-              disabled={bioSimulated}
-            >
-              {bioSimulated ? '✓ Controller Sensor Verified' : 'Ping Local Gate Reader'}
-            </button>
-          </div>
-        </div>
-      </section>
+      <ResidentPrivacySection societyId={societyId} timezone={timezone} onNotify={onNotify} />
     </>
   );
 }

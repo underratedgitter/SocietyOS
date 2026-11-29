@@ -28,8 +28,10 @@ Internet / society LAN
    postgres:5432   redis:6379   mosquitto:1883
 ```
 
-Only Nginx publishes a host port (`80` by default). PostgreSQL, Redis and
-Mosquitto are reachable only on the compose network. Nginx restores the client
+By default, only Nginx publishes a host port (`80`). PostgreSQL, Redis and
+Mosquitto are reachable only on the Compose network. Remote controllers can
+connect to Mosquitto through the [opt-in MQTT TLS listener](#remote-controllers).
+Nginx restores the client
 address from the TLS terminator's `X-Forwarded-For` (see
 [Client IPs](#client-ips-behind-the-terminator)) and forwards a single
 resolved address; the API trusts that one hop (`trust proxy = 1`) so client
@@ -45,18 +47,43 @@ IPs, rate limits and secure-cookie decisions are correct.
 ## 1. Configure secrets
 
 ```bash
-cp .env.production.example .env.production
-chmod 600 .env.production
+umask 077
+mkdir -p infrastructure/docker/secrets infrastructure/docker/redis
+chmod 700 infrastructure/docker/secrets infrastructure/docker/redis
 ```
 
-Fill every value. Generate high-entropy secrets rather than inventing them:
+Create these files on the Compose host from your secret manager. Compose mounts
+each file read-only under `/run/secrets` in the service that needs it.
+
+| Host path | Contents | Permissions on a rootful Linux host |
+| --- | --- | --- |
+| `infrastructure/docker/secrets/api_config` | API `KEY=value` settings from the table below, in dotenv syntax | `600`, UID/GID `10001:10001` for the API user |
+| `infrastructure/docker/secrets/postgres_password` | PostgreSQL role password on one line | `600` |
+| `infrastructure/docker/secrets/postgres_app_password` | Password of the non-owner `societyos_app` role on one line. Only `setup-postgres-app-role.sh` reads it; Compose does not mount it | `600` |
+| `infrastructure/docker/secrets/mqtt_health_options` | Two lines, `-u societyos-api` and `-P <API MQTT password>` | `600` |
+| `infrastructure/docker/secrets/mqtt_tls_cert` | Broker server certificate and intermediate chain in PEM, leaf first | `644` |
+| `infrastructure/docker/secrets/mqtt_tls_key` | Broker's PEM server private key | `600`, UID/GID `1883:1883` for Mosquitto |
+| `infrastructure/docker/redis/password` | Redis password on one line | `600` |
+
+File-backed Compose secrets retain the source file's ownership and mode. After
+writing the files, set the API owner with
+`sudo chown 10001:10001 infrastructure/docker/secrets/api_config`. Keep the
+directories private and all secret files in the secret manager. Use fresh,
+high-entropy values for a new deployment.
+
+Install both MQTT TLS files before starting or upgrading the broker. Use a
+certificate whose subject alternative name matches the broker DNS name clients
+use. On a rootful Linux host, run
+`sudo chown 1883:1883 infrastructure/docker/secrets/mqtt_tls_key` and
+`sudo chmod 600 infrastructure/docker/secrets/mqtt_tls_key`.
 
 ```bash
 openssl rand -hex 32   # JWT_ACCESS_SECRET
 openssl rand -hex 32   # CREDENTIAL_HMAC_KEY
 openssl rand -base64 32 # DEVICE_SECRET_ENC_KEY (must decode to exactly 32 bytes)
 openssl rand -hex 24   # POSTGRES_PASSWORD
-openssl rand -hex 24   # Redis password (secret file + REDIS_URL, below)
+openssl rand -hex 24   # societyos_app password (postgres_app_password)
+openssl rand -hex 24   # Redis password
 openssl rand -hex 24   # MQTT_API_PASSWORD
 openssl rand -hex 24   # MQTT_DEVICE_PASSWORD
 openssl rand -hex 32   # NOTIFICATION_WEBHOOK_SECRET
@@ -72,33 +99,47 @@ Rules enforced by the API at startup:
   omitted the key is derived from `CREDENTIAL_HMAC_KEY`; set it explicitly so
   rotating the HMAC key does not make stored device secrets unreadable.
 
-Redis requires a password. It is read from a secret file so the Redis
-container never sees the other values in `.env.production`; the API reads the
-same password from `REDIS_URL`:
-
-```bash
-mkdir -p infrastructure/docker/redis
-openssl rand -hex 24 > infrastructure/docker/redis/password
-chmod 600 infrastructure/docker/redis/password
-# in .env.production (hex passwords need no URL escaping):
-# REDIS_URL=redis://:<contents of the password file>@redis:6379
-```
+Match the password files to `DATABASE_URL` and `REDIS_URL` in `api_config`:
+`postgres_password` belongs to the owner in `MIGRATION_DATABASE_URL`, and
+`postgres_app_password` to the app role in `DATABASE_URL`.
+Percent-encode URL credentials where needed. The API's `MQTT_USERNAME` and
+`MQTT_PASSWORD` must match the broker account and the two lines in
+`mqtt_health_options`.
 
 With production rate limiting enabled, an authentication error blocks API
 startup. If Redis fails after startup, `readyz` reports `redis: degraded`.
 Authentication limits fail closed and gate verification uses per-process counters.
 
-Keep `.env.production` out of git (it is ignored). Back it up in your secret
-manager; losing `CREDENTIAL_HMAC_KEY` invalidates every issued credential hash,
-and losing `DEVICE_SECRET_ENC_KEY` makes stored device command secrets
-unreadable.
+Losing `CREDENTIAL_HMAC_KEY` invalidates every issued credential hash. Losing
+`DEVICE_SECRET_ENC_KEY` makes stored device command secrets unreadable.
 
-### Environment variables
+### Migrate an existing `.env.production` deployment
+
+1. Back up PostgreSQL and save the old configuration in your secret manager.
+   Keep your existing volumes, DB role and database name.
+2. Write the API settings to `api_config` from your existing values. Use the
+   resolved values for any variables previously expanded by Compose. Preserve
+   signing and encryption keys, provider credentials and connection URLs.
+3. Write the existing `POSTGRES_PASSWORD` to `postgres_password` and export
+   your existing `POSTGRES_USER` and `POSTGRES_DB` if they differ from
+   `societyos`. Store those exports with your deployment configuration so
+   future Compose runs use the same names. PostgreSQL's startup password file
+   initializes new databases. Existing roles keep their current passwords.
+4. Keep the Redis password and broker `passwd`/`acl` files. Create
+   `mqtt_health_options` using the existing API MQTT username and password.
+   Apply the file permissions above.
+5. Rebuild the API and recreate the services using the commands in step 3.
+   Verify service health and keep the legacy file in secure backup storage.
+
+### API settings in `api_config`
+
+Compose sets `NODE_ENV=production`, `API_PORT=4000` and `ENABLE_SWAGGER=false`
+directly on the API container.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | yes | PostgreSQL connection string used by the API and migrations |
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | yes | Credentials for the bundled PostgreSQL container |
+| `DATABASE_URL` | yes | PostgreSQL connection string the API serves with. Use the non-owner app role (`postgresql://societyos_app:<password>@postgres:5432/societyos?schema=public`) so [row-level security](RLS.md) applies |
+| `MIGRATION_DATABASE_URL` | recommended | Owner connection string used only by `prisma migrate deploy` at container start (`postgresql://societyos:<password>@postgres:5432/societyos?schema=public`). Must name the same host, database and schema as `DATABASE_URL`. If unset, migrations use `DATABASE_URL` and the API logs a warning: with an owner `DATABASE_URL`, tenant isolation is application-only |
 | `WEB_URL` | yes | Public HTTPS origin; used for CORS, cookies and links |
 | `APP_BASE_URL` | no | Base URL in notifications; defaults to `WEB_URL` |
 | `JWT_ACCESS_SECRET` | yes | Signs access tokens (32+ chars) |
@@ -109,9 +150,8 @@ unreadable.
 | `REDIS_URL` | yes (prod stack) | `redis://:<password>@redis:6379`; password must match `infrastructure/docker/redis/password`. Missing or invalid configuration blocks startup with production rate limiting enabled |
 | `MQTT_URL` | no | Broker URL, e.g. `mqtt://mosquitto:1883`; devices degrade without it |
 | `MQTT_USERNAME` / `MQTT_PASSWORD` | with MQTT | Broker identity for the API |
-| `MQTT_TLS_REJECT_UNAUTHORIZED` | no | Defaults to `true`. Production requires certificate verification. For a private CA, provide its PEM bundle with `NODE_EXTRA_CA_CERTS`. |
+| `MQTT_TLS_REJECT_UNAUTHORIZED` | no | Defaults to `true`. Production requires certificate verification |
 | `COOKIE_SECURE` | no | Defaults to `true` in production; keep it true |
-| `ENABLE_SWAGGER` | no | Defaults to `false` in production |
 | `RATE_LIMIT_ENABLED` | no | Defaults to `true` |
 | `CORS_ORIGINS` | no | Extra comma-separated origins; `WEB_URL` is always allowed |
 | `NOTIFICATION_WEBHOOK_URL` / `NOTIFICATION_WEBHOOK_SECRET` | no | Outbound notification delivery |
@@ -120,15 +160,18 @@ unreadable.
 | `EXPO_ACCESS_TOKEN` / `WEB_PUSH_*` | no | Mobile Expo Push and Web Push notification delivery |
 | `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` / `RAZORPAY_WEBHOOK_SECRET` | no | Razorpay order creation, signature verification and webhook verification |
 | `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` / `STRIPE_WEBHOOK_SECRET` | no | Stripe payment intent creation & webhook processing |
-| `API_PORT` | no | API listen port, `4000` in the image |
 | `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_NAME` | no | Defaults for `dist/cli/bootstrap-admin.js` when flags are omitted |
 
-Set outside `.env.production`:
+Configure these outside the secret files.
 
 | Variable | Where | Purpose |
 | --- | --- | --- |
+| `POSTGRES_USER` / `POSTGRES_DB` | Compose shell environment | Both default to `societyos`. Set custom values before running Compose and match them in `DATABASE_URL` |
+| `NODE_EXTRA_CA_CERTS` | API container environment via a Compose override | For a private MQTT CA, mount the PEM bundle and set this to its container path so Node can load it at startup |
 | `API_INTERNAL_URL` | web image build arg (compose sets `http://api:4000`) | Target of the Next.js `/api/v1` rewrite. Baked in at build time; changing it at runtime has no effect |
 | `NGINX_HTTP_BIND` | shell or `./.env` when running compose | Host bind for Nginx, default `127.0.0.1:80`. Use a firewalled private bind for an external TLS terminator |
+| `MQTT_TLS_CERT_FILE` / `MQTT_TLS_KEY_FILE` | Compose shell environment | Override the host paths for the broker's PEM certificate chain and server key |
+| `MQTT_TLS_BIND` | Compose shell environment | Host IP and port when using `docker-compose.mqtt-tls.yml`. Defaults to `127.0.0.1:8883` |
 
 ## 2. Generate broker credentials
 
@@ -148,12 +191,22 @@ and gives devices access only to their own command, acknowledgement, event,
 health and telemetry topics.
 
 On a fresh install, this creates only the API identity so it can start before
-any society or device exists. The bootstrap script refuses to overwrite
-existing password or ACL files. After provisioning each controller, add its
-own username with `mosquitto_passwd` (without `-c`) and add the ACL below,
-using that controller's society and device UUIDs. Preserve permissions and
-reload the broker after updating both files. Keep the MQTT password separate
-from the controller's HTTP token.
+any society or device exists. When the IDs are already known, bootstrap can also
+create one device by passing `SOCIETY_ID`, `DEVICE_ID` and
+`MQTT_DEVICE_PASSWORD`. To add controllers to an existing broker, repeat the
+following for each controller with its own generated password.
+
+```bash
+MQTT_ADD_DEVICE=1 SOCIETY_ID='<society UUID>' DEVICE_ID='<device UUID>' \
+  MQTT_DEVICE_PASSWORD="$device_password" \
+  sh infrastructure/scripts/generate-mqtt-credentials.sh
+```
+
+Set `device_password` from your secret manager before running the command.
+The default username is `device-<device UUID>`. Set `DEVICE_USERNAME` to
+provide a custom username. The script rejects duplicate usernames and preserves
+the existing identities. Keep the MQTT password separate from the controller's
+HTTP token.
 
 ```text
 user device-<device UUID>
@@ -164,23 +217,77 @@ topic write society/<society UUID>/device/<device UUID>/health
 topic write society/<society UUID>/device/<device UUID>/telemetry
 ```
 
-When your IDs are already known, the initial bootstrap can create one device
-entry by passing `SOCIETY_ID`, `DEVICE_ID` and `MQTT_DEVICE_PASSWORD` together.
+After provisioning devices or renewing the certificate, recreate Mosquitto
+with the same Compose files and bind settings used to start it. Run
+`docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate mosquitto`
+for the base stack. Recreation picks up new bind-mounted files and briefly
+disconnects clients.
 
-The bundled broker listens on plaintext `1883` inside the private network only.
-If controllers connect over an untrusted network, either terminate MQTT TLS at
-a broker/load balancer in front of it or add an `8883` listener with
-certificates to `mosquitto.prod.conf`.
+### Remote controllers
+
+The API and broker health check use authenticated MQTT on `1883` over the
+private Compose bridge. This keeps the in-stack connection independent of TLS
+hostname and CA configuration. Remote controllers use MQTT over TLS 1.2 or
+newer on `8883`. Both listeners require credentials.
+
+To publish the TLS port, include the MQTT override and bind to the host IP
+reachable from the device network. Restrict ingress to controller networks.
+For example, with `192.0.2.10` replaced by the deployment's host IP:
+
+```bash
+MQTT_TLS_BIND=192.0.2.10:8883 docker compose -f docker-compose.prod.yml \
+  -f docker-compose.mqtt-tls.yml up -d --no-deps --force-recreate mosquitto
+```
+
+Configure each controller with `mqtts://<broker DNS name>:8883`, its own
+username and password, and the issuing CA bundle if the broker uses a private
+CA. The TLS override defaults to a loopback bind. If the API also connects via
+TLS, use an `mqtts://` URL that matches the certificate and mount the issuing CA
+bundle read-only in the API container. Set `NODE_EXTRA_CA_CERTS` to that
+container path before Node starts. Production requires certificate verification.
+
+### Local TLS testing
+
+Run `sh infrastructure/scripts/generate-mqtt-dev-certificates.sh` to generate a
+seven-day CA and server certificate under
+`infrastructure/docker/mosquitto/tls-dev/`. The server certificate covers
+`localhost`, `mosquitto`, and the IPv4 and IPv6 loopback addresses. Point
+`MQTT_TLS_CERT_FILE` and `MQTT_TLS_KEY_FILE` at `server.crt` and `server.key`,
+respectively, and use the MQTT override with its loopback bind. On rootful
+Linux, give UID/GID `1883:1883` ownership of the server key.
+
+Set the device simulator's `MQTT_URL=mqtts://localhost:8883`, its own
+`MQTT_USERNAME` and `MQTT_PASSWORD`, and `MQTT_CA_FILE` to the generated
+`ca.crt`. Run `sh infrastructure/tests/mqtt-tls.sh` for configuration checks
+and an isolated live broker test when Docker is running.
 
 ## 3. Build and start
+
+Create the API's database role before its first start. The script is
+idempotent; it creates or updates `societyos_app` (`LOGIN`, `NOBYPASSRLS`, DML
+only, no access to `_prisma_migrations`) and keeps the password out of process
+arguments:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d postgres
+APP_DB_PASSWORD_FILE=infrastructure/docker/secrets/postgres_app_password \
+  sh infrastructure/scripts/setup-postgres-app-role.sh
+```
 
 ```bash
 docker compose -f docker-compose.prod.yml build
 docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml ps
+docker compose -f docker-compose.prod.yml logs api | grep 'RLS:'
 ```
 
-The API image applies `prisma migrate deploy` on start, then serves. It never
+The last command should print `RLS: enforced for database role "societyos_app"`.
+To enable this on a deployment that predates it, follow the
+[RLS rollout runbook](RLS.md#enable-on-an-existing-deployment).
+
+The API and its Node CLI commands load `api_config` in the Compose stack.
+The API image applies `prisma migrate deploy` on start as the owner in
+`MIGRATION_DATABASE_URL`, then serves as the app role in `DATABASE_URL`. It never
 runs `prisma migrate dev`. No seed
 runs in production; demo accounts and fixture credentials must never be created
 there. Create the first platform administrator explicitly:
@@ -273,7 +380,8 @@ The script writes a custom-format `pg_dump` to a `.partial` file, checks it
 with `pg_restore --list`, then renames it (mode `600`, directory `700`) and
 prunes dumps older than the retention window. A failed or truncated dump
 exits non-zero and never replaces or prunes existing backups. The database
-user and name come from `.env.production` (`POSTGRES_USER`/`POSTGRES_DB`).
+user and name come from the running PostgreSQL container unless explicitly
+overridden with `POSTGRES_USER` and `POSTGRES_DB` for the script.
 Example cron entry (cron has a minimal `PATH`, so make sure `docker` is on it):
 
 ```cron
@@ -307,6 +415,11 @@ Migrations are forward-only. Before an upgrade that includes a migration, take a
 backup. To roll back application code, check out the previous revision, rebuild
 and start; the database schema must still be compatible. If a migration itself
 is faulty, restore the pre-upgrade dump instead of hand-editing the schema.
+
+To stop enforcing row-level security without a schema change, point
+`DATABASE_URL` back at the owner and recreate the API; see
+[RLS rollback](RLS.md#roll-back). Restoring a dump into a new cluster needs the
+app role first: run `setup-postgres-app-role.sh` before `restore-postgres.sh`.
 
 Tag images before replacing them so rollback does not depend on a rebuild:
 
@@ -347,12 +460,10 @@ with one credential per controller (see the operations runbook).
 
 ## Preview stack
 
-To exercise the real images locally without TLS:
+To exercise the real images locally without TLS, create the files in steps 1
+and 2 with throwaway credentials, then run the preview overlay.
 
 ```bash
-cp .env.production.example .env.production
-# set real secrets in .env.production, generate broker credentials and the
-# Redis password file (steps 1 and 2)
 docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml \
   up -d --build
 docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml \

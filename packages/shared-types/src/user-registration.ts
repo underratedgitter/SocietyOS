@@ -8,6 +8,7 @@ export interface RegisterUserRequest {
   societyId: string;
   flatId?: string;
   relationship?: ResidentRelationship;
+  privacyNoticeVersion: string;
 }
 
 export interface RegisterUserResponse {
@@ -20,6 +21,7 @@ export interface RegisterUserResponse {
     mustChangePassword: boolean;
   };
   expiresIn: number;
+  privacyNoticeVersion?: string;
   society: {
     id: string;
     name: string;

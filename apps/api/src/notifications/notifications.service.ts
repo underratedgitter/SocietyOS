@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { createHmac } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
+import { runWithRlsBypass } from '../common/rls-context';
 import { getEnv } from '../config';
 import { SmsDispatcherService } from './sms-dispatcher.service';
 import { WhatsappDispatcherService } from './whatsapp-dispatcher.service';
@@ -136,7 +137,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     flatNumber?: string;
     visitorName: string;
     visitorPhone?: string | null;
-    hostUserId: string;
+    hostUserId?: string | null;
     pin?: string;
     qrToken?: string;
     validFrom: Date;
@@ -173,13 +174,15 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    await this.enqueue({
-      societyId: params.societyId,
-      userId: params.hostUserId,
-      channel: 'PUSH',
-      template: 'VISITOR_PASS_APPROVED',
-      payload: commonPayload,
-    });
+    if (params.hostUserId) {
+      await this.enqueue({
+        societyId: params.societyId,
+        userId: params.hostUserId,
+        channel: 'PUSH',
+        template: 'VISITOR_PASS_APPROVED',
+        payload: commonPayload,
+      });
+    }
   }
 
   /**
@@ -190,7 +193,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     flatNumber?: string;
     visitorName: string;
     visitorPhone?: string | null;
-    hostUserId: string;
+    hostUserId?: string | null;
     passId: string;
   }): Promise<void> {
     const commonPayload = {
@@ -208,13 +211,15 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    await this.enqueue({
-      societyId: params.societyId,
-      userId: params.hostUserId,
-      channel: 'PUSH',
-      template: 'VISITOR_PASS_REVOKED',
-      payload: commonPayload,
-    });
+    if (params.hostUserId) {
+      await this.enqueue({
+        societyId: params.societyId,
+        userId: params.hostUserId,
+        channel: 'PUSH',
+        template: 'VISITOR_PASS_REVOKED',
+        payload: commonPayload,
+      });
+    }
   }
 
   /**
@@ -268,7 +273,12 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async drain(): Promise<void> {
+  /** The outbox dispatcher delivers for every society, so it runs as an RLS bypass. */
+  drain(): Promise<void> {
+    return runWithRlsBypass('NOTIFICATION_OUTBOX_DRAIN', () => this.drainAllSocieties());
+  }
+
+  private async drainAllSocieties(): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
