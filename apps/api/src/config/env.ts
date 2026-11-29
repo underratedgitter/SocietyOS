@@ -117,6 +117,9 @@ function validateConnectionPassword(name: string, value?: string): void {
     return fail(`${name} must be a valid connection URL`);
   }
   rejectPlaceholder(name, password);
+  if (name === 'REDIS_URL' && !password.trim()) {
+    fail('REDIS_URL must include a password in production');
+  }
   if (name === 'DATABASE_URL' && password === 'societyos') {
     fail('DATABASE_URL still contains the development password');
   }
@@ -132,7 +135,11 @@ function httpUrl(name: string, fallback: string, isProduction = false): string {
   }
   if (!['http:', 'https:'].includes(parsed.protocol)) fail(`${name} must use http or https`);
   if (isProduction && parsed.protocol !== 'https:') fail(`${name} must use HTTPS in production`);
-  return value.replace(/\/$/, '');
+  const normalized = value.replace(/\/$/, '');
+  if (isProduction && name === 'WEB_URL' && normalized !== parsed.origin) {
+    fail('WEB_URL must be an origin in production');
+  }
+  return normalized;
 }
 
 export function loadEnv(): AppEnv {

@@ -144,7 +144,7 @@ describe('RateLimitService without a usable Redis', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
     noAuthServer = server;
     const { port } = server.address() as AddressInfo;
-    return `redis://127.0.0.1:${port}`;
+    return `redis://:fixture-password@127.0.0.1:${port}`;
   }
 
   async function unusedPortUrl(): Promise<string> {
@@ -152,7 +152,7 @@ describe('RateLimitService without a usable Redis', () => {
     await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', () => resolve()));
     const { port } = probe.address() as AddressInfo;
     await new Promise<void>((resolve) => probe.close(() => resolve()));
-    return `redis://127.0.0.1:${port}`;
+    return `redis://:fixture-password@127.0.0.1:${port}`;
   }
 
   it('refuses to start in production when Redis rejects authentication', async () => {

@@ -69,6 +69,18 @@ describe('loadEnv notification provider validation', () => {
     expect(() => loadEnv()).toThrow(key);
   });
 
+  it('rejects the unauthenticated development Redis URL in production', () => {
+    useProduction();
+    process.env.REDIS_URL = 'redis://localhost:6379';
+    expect(() => loadEnv()).toThrow('REDIS_URL must include a password in production');
+  });
+
+  it('rejects a path in the production web origin', () => {
+    useProduction();
+    process.env.WEB_URL = 'https://society.example.com/app';
+    expect(() => loadEnv()).toThrow('WEB_URL must be an origin in production');
+  });
+
   it.each(['WEB_URL', 'APP_BASE_URL', 'CORS_ORIGINS'])(
     'requires HTTPS for production origins in %s',
     (key) => {
