@@ -238,9 +238,9 @@ fresh sign-in after the migration, as do sessions promoted to an admin role.
 
 The setup or verification challenge expires after five minutes. Redis enforces
 verification limits in production: 20 attempts per IP and 5 per account every
-15 minutes, and 20 per account per rolling day. Successful attempts do not
-count. An account that hits the daily cap is locked out of verification until
-the window expires. Repeated `MFA_VERIFY_FAILED` audit entries for one account
+15 minutes, and 20 per account in a 24-hour window that starts at the first
+attempt. Successful attempts do not count. An account that hits the daily cap
+is locked out of verification until that window expires. Repeated `MFA_VERIFY_FAILED` audit entries for one account
 mean its password is likely known to someone else: rotate it and investigate.
 If a code was already accepted, wait for the next one. Complete administrator sign-in on the website when using a mobile
 device.
