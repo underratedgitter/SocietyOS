@@ -31,3 +31,19 @@ The final run used 168 preallocated virtual users. It completed 584 timed iterat
 | Guard verification | 21 | 1.48 s | 500 ms | 0/21 |
 | Kiosk verification | 20 | 1.83 s | 500 ms | 0/20 |
 | Resident dashboard reads | 1,083 | 604.22 ms | 350 ms | 0/1,083 |
+
+## Quiet-machine run with row-level security
+
+Later on 29 November 2026 the same script ran on the same machine with no other builds or agents active. The stack included all later hardening: Docker secrets, the MQTT TLS listener and the observability overlay. The API connected as the non-owner `societyos_app` role, and the startup log confirmed `RLS: enforced for database role "societyos_app"`. Nginx returned 200 for `/api/v1/healthz` and 404 for `/metrics`.
+
+The run recorded 1,372 HTTP requests, including setup, with **zero HTTP failures, zero dropped iterations and all 1,306 behavior checks passing**. The aggregate p95 was 410.81 ms. k6 exited **99** because the two verification scenarios exceeded their latency limits.
+
+| Scenario | p95 | p95 limit | Result |
+| --- | ---: | ---: | --- |
+| Plain resident login | 456.41 ms | 1,000 ms | Pass |
+| Visitor pass creation | 464.98 ms | 500 ms | Pass |
+| Guard verification | 602.32 ms | 500 ms | Fail |
+| Kiosk verification | 624.85 ms | 500 ms | Fail |
+| Resident dashboard reads | 342.54 ms | 350 ms | Pass |
+
+The earlier final run competed with concurrent builds, so its numbers overstate latency. Verification is the remaining gap. With RLS, each standalone Prisma query runs in its own short transaction to apply the tenant settings, so a verification that issues many separate queries pays extra round trips. Running each verification inside one interactive transaction should remove most of that overhead. Production capacity still needs a run on the target hardware.
