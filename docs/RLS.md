@@ -141,7 +141,7 @@ Two user-wide listings span every society the caller belongs to:
 of the caller's active member societies. The list comes from the caller's own
 memberships, the `MEMBER_SOCIETIES` lookup. Such a scope can read rows of those
 societies only. It cannot insert or update, because writes need exactly one
-society in scope. Nothing deletes under it either.
+society in scope. Policies would still allow a `DELETE` of those societies' rows; by convention the two listings only read.
 
 ## Covered tables
 
@@ -190,22 +190,22 @@ is set anywhere else.
 
 | Reason | Sites | Why it crosses tenants | Proved by |
 | --- | --- | --- | --- |
-| `AUTH_SIGN_IN` | `auth.service.ts` `login`, `loginWithOidc`, `verifyMfa`; `oidc.controller.ts` callback failure audit | No society is known before sign-in. Reads the user's memberships in every society and writes society-less audit rows | `rls.e2e-spec.ts`, `auth`, `mfa`, `oidc` |
-| `AUTH_SESSION` | `jwt-auth.guard.ts` session check; `auth.service.ts` `refresh`, `changePassword`, `me`; `oidc.controller.ts` link and unlink | Validates the session and its active roles across societies. Lists the user's own memberships. Writes society-less account audit rows | `rls.e2e-spec.ts`, every authenticated e2e test |
+| `AUTH_SIGN_IN` | `auth.service.ts` `login`, `loginWithOidc`, `verifyMfa`; `oidc.controller.ts` callback failure audit | No society is known before sign-in. Reads the user's memberships in every society and writes society-less audit rows | `rls.e2e-spec.ts` (password sign-in), `mfa` (MFA verify), `oidc` (OIDC sign-in). The callback-failure audit is not asserted |
+| `AUTH_SESSION` | `jwt-auth.guard.ts` session check; `auth.service.ts` `refresh`, `changePassword`, `me`; `oidc.controller.ts` link and unlink | Validates the session and its active roles across societies. Lists the user's own memberships. Writes society-less account audit rows | `rls.e2e-spec.ts` (`/auth/me`), every authenticated e2e test (session check), `auth` (refresh, change password). OIDC link and unlink are not exercised end to end |
 | `MEMBER_SOCIETIES` | `tenant-scope.ts` `activeMemberships` | Reads the caller's own active memberships to build the member-society scope | `rls.e2e-spec.ts` |
-| `TENANT_RESOLVE` | `tenant-scope.ts` `ownerSocietyId` (flat, building, device, gate command); `visitor-passes.service.ts` `loadPassOr404`; `access.controller.ts` (three access-point lookups); `payments.service.ts` `scopeToInvoice` | The route names a row, not a society. Reads that one row (or its society id) to bind the request, and the caller then authorizes there. Inside an already-scoped request nothing is resolved | `rls.e2e-spec.ts`, `access-flow`, `device-lifecycle` |
+| `TENANT_RESOLVE` | `tenant-scope.ts` `ownerSocietyId` (flat, building, device, gate command); `visitor-passes.service.ts` `loadPassOr404`; `access.controller.ts` (three access-point lookups); `payments.service.ts` `scopeToInvoice` | The route names a row, not a society. Reads that one row (or its society id) to bind the request, and the caller then authorizes there. Inside an already-scoped request nothing is resolved | `rls.e2e-spec.ts` (passes, flats, Razorpay webhook), `access-flow`, `device-lifecycle` |
 | `PLATFORM_CREATE_SOCIETY` | `societies.service.ts` `createSociety` | Platform administrators create a society, its admin user and membership | `tenant-lifecycle` |
 | `PLATFORM_SOCIETY_DIRECTORY` | `societies.service.ts` `listMine` (platform admins only) | Platform administrators list every society | `rls.e2e-spec.ts` |
 | `PLATFORM_MFA_RESET` | `auth.service.ts` `resetMfa` | A platform administrator resets another user's MFA | `mfa` |
 | `BOOTSTRAP_ADMIN` | `cli/bootstrap-admin.ts` | Creates the first platform administrator and its society-less audit row, outside Nest | `bootstrap-admin` (the CLI runs as the app role against a policy-protected `AuditLog`) |
 | `MAINTENANCE_SWEEP` | `maintenance.service.ts` `sweep` | Expiry and retention run over every society | `rls.e2e-spec.ts`, `privacy` |
 | `NOTIFICATION_OUTBOX_DRAIN` | `notifications.service.ts` `drain` | The outbox dispatcher delivers for every society | `rls.e2e-spec.ts` |
-| `OUTBOX_METRICS` | `health.controller.ts` `readyz`; `main.ts` outbox-depth metric | Counts pending and failed notifications across societies. Counts only | `rls.e2e-spec.ts` |
+| `OUTBOX_METRICS` | `health.controller.ts` `readyz`; `main.ts` outbox-depth metric | Counts pending and failed notifications across societies. Counts only | `rls.e2e-spec.ts` (`readyz`). The `main.ts` metric runs only with `OBSERVABILITY_ENABLED` and is not asserted |
 | `PRIVACY_EXPORT` | `privacy.service.ts` `export` (self-export) | A subject's data spans every society they belong to. An admin's offline export runs in that society instead | `rls.e2e-spec.ts`, `privacy` |
 | `PRIVACY_ERASURE` | `privacy.service.ts` `getErasureStatus`, `requestErasure`, `reviewErasure` | Erasure removes the subject's rows in every society and checks platform-wide administrators | `rls.e2e-spec.ts`, `privacy` |
-| `PRIVACY_PROFILE` | `privacy.service.ts` `correctProfile` | Updates the global user row and writes a society-less audit row | `privacy` |
-| `DEVICE_AUTH` | `device-auth.guard.ts`; `vendor/push-device.guard.ts`; `zkteco-adms.controller.ts` `authenticate` | Finds the device by its token or serial before its society is known, then binds that society | `rls.e2e-spec.ts`, `device-protocol`, `device-lifecycle` |
-| `BIOMETRIC_TEMPLATE_PRELOAD` | `biometrics.service.ts` `onModuleInit` | Loads every society's consented templates into the in-process matcher at boot | Boot of every e2e app |
+| `PRIVACY_PROFILE` | `privacy.service.ts` `correctProfile` | Updates the global user row and writes a society-less audit row | `privacy` (`PATCH /privacy/me/profile`) |
+| `DEVICE_AUTH` | `device-auth.guard.ts`; `vendor/push-device.guard.ts`; `zkteco-adms.controller.ts` `authenticate` | Finds the device by its token or serial before its society is known, then binds that society | `rls.e2e-spec.ts` (bearer token, Hikvision push, ZKTeco handshake), `device-protocol`, `device-lifecycle` |
+| `BIOMETRIC_TEMPLATE_PRELOAD` | `biometrics.service.ts` `onModuleInit` | Loads every society's consented templates into the in-process matcher at boot | `rls.e2e-spec.ts` |
 | `PUBLIC_SOCIETY_DIRECTORY` | `registration.service.ts` `listPublicSocieties` | The public registration directory lists societies (id, name, slug, timezone) | `rls.e2e-spec.ts` |
 
 These paths need no bypass:

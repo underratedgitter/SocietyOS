@@ -4,3 +4,5 @@
 delete process.env.COOKIE_SECURE;
 delete process.env.PAYMENTS_MOCK_MODE;
 delete process.env.MQTT_URL;
+// CI's owner URL keeps the development password; unit tests never connect with it.
+delete process.env.MIGRATION_DATABASE_URL;

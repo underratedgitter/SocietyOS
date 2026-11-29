@@ -10,6 +10,7 @@ import { MaintenanceService } from '../../src/common/maintenance.service';
 import { PrismaService } from '../../src/common/prisma.service';
 import { runWithMemberSocieties, runWithRlsBypass, runWithSociety } from '../../src/common/rls-context';
 import { sha256 } from '../../src/common/crypto.util';
+import { BiometricsService } from '../../src/devices/biometrics.service';
 import { NotificationsService } from '../../src/notifications/notifications.service';
 import { createOwnerPrisma, createTestApp, login, USERS, waitFor } from './support';
 
@@ -37,6 +38,8 @@ interface Tenant {
   pollId: string;
   gateCommandId: string;
   notificationId: string;
+  invoiceId: string;
+  templateHash: string;
 }
 
 /** One case per protected table: the column that ties a fixture row to its tenant. */
@@ -170,12 +173,13 @@ describe('PostgreSQL row-level security (as the app role)', () => {
         slotStart: new Date(Date.now() + 86_400_000), slotEnd: new Date(Date.now() + 90_000_000),
       },
     });
-    await owner.maintenanceInvoice.create({
+    const invoice = await owner.maintenanceInvoice.create({
       data: { societyId: s, flatId: flat.id, title: 'RLS', amount: 10, dueDate: new Date(Date.now() + 86_400_000) },
     });
+    const templateHash = sha256(`template-${suffix}`);
     await owner.biometricTemplate.create({
       data: {
-        societyId: s, userId: user.id, type: 'FINGERPRINT', templateHash: sha256(`template-${suffix}`),
+        societyId: s, userId: user.id, type: 'FINGERPRINT', templateHash,
         algorithm: 'rls-fixture', consentGivenAt: new Date(),
       },
     });
@@ -192,17 +196,34 @@ describe('PostgreSQL row-level security (as the app role)', () => {
     return {
       societyId: s, userId: user.id, email, buildingId: building.id, flatId: flat.id, passId: pass.id,
       accessPointId: accessPoint.id, deviceId: device.id, deviceToken, pollId: poll.id,
-      gateCommandId: gateCommand.id, notificationId: notification.id,
+      gateCommandId: gateCommand.id, notificationId: notification.id, invoiceId: invoice.id, templateHash,
     };
   }
 
-  /** Removes the fixtures. Append-only triggers block this outside replica mode (a superuser setting). */
+  /**
+   * Removes everything in the tenant's society, children first. Append-only triggers block
+   * this outside replica mode, a superuser setting; without it the fixtures stay behind.
+   */
   async function removeTenant(t: Tenant): Promise<void> {
+    const parents: Record<string, string> = {
+      societyId: `SELECT $1::uuid`,
+      society_id: `SELECT $1::uuid`,
+      id: `SELECT $1::uuid`,
+      buildingId: `SELECT id FROM "Building" WHERE "societyId" = $1::uuid`,
+      flatId: `SELECT f.id FROM "Flat" f JOIN "Building" b ON b.id = f."buildingId" WHERE b."societyId" = $1::uuid`,
+      passId: `SELECT id FROM "VisitorPass" WHERE "societyId" = $1::uuid`,
+      deviceId: `SELECT id FROM "Device" WHERE "societyId" = $1::uuid`,
+      poll_id: `SELECT id FROM "polls" WHERE "society_id" = $1::uuid`,
+    };
+    // Grandchildren (via Flat), then children (via a parent), then rows with their own society.
+    const rank = (column: string) => (column === 'flatId' ? 0 : ['societyId', 'society_id', 'id'].includes(column) ? 2 : 1);
+    const order = [...CASES].sort((x, y) => rank(x.column) - rank(y.column));
     await owner.$transaction(async (tx) => {
       await tx.$executeRawUnsafe(`SET LOCAL session_replication_role = replica`);
-      for (const c of CASES) {
-        await tx.$executeRawUnsafe(`DELETE FROM "${c.table}" WHERE "${c.column}" = $1::uuid`, c.key(t));
+      for (const c of order.filter((c) => c.table !== 'Society')) {
+        await tx.$executeRawUnsafe(`DELETE FROM "${c.table}" WHERE "${c.column}" IN (${parents[c.column]})`, t.societyId);
       }
+      await tx.$executeRawUnsafe(`DELETE FROM "Society" WHERE id = $1::uuid`, t.societyId);
       await tx.$executeRawUnsafe(`DELETE FROM "User" WHERE id = $1::uuid`, t.userId);
     });
   }
@@ -391,6 +412,50 @@ describe('PostgreSQL row-level security (as the app role)', () => {
     it('DEVICE_AUTH: a device token authenticates and scopes the request to the device society', async () => {
       const response = await http().get('/api/v1/device-api/me').set('Authorization', `Bearer ${b.deviceToken}`).expect(200);
       expect(response.body).toMatchObject({ id: b.deviceId, societyId: b.societyId });
+    });
+
+    it('DEVICE_AUTH (vendor push): a Hikvision push authenticates by token and ingests into its society', async () => {
+      const token = `rls-hik-token-${randomUUID()}`;
+      const device = await owner.device.create({
+        data: { societyId: b.societyId, deviceUid: `rls-hik-${randomUUID()}`, name: 'Face reader', protocol: 'HIKVISION_ISAPI' },
+      });
+      await owner.deviceAccessPoint.create({ data: { deviceId: device.id, accessPointId: b.accessPointId } });
+      await owner.deviceCredential.create({ data: { deviceId: device.id, tokenHash: sha256(token), keyId: 'v1' } });
+      const event = {
+        dateTime: new Date().toISOString(),
+        eventType: 'AccessControllerEvent',
+        AccessControllerEvent: { majorEventType: 5, subEventType: 75, employeeNoString: '9001', serialNo: 1 },
+      };
+      await http().post(`/api/v1/device-api/push/${token}/hikvision`).send(event).expect(200);
+      expect(await owner.biometricEventReceipt.count({ where: { deviceId: device.id } })).toBe(1);
+      expect((await owner.device.findUniqueOrThrow({ where: { id: device.id } })).lastSeenAt).not.toBeNull();
+    });
+
+    it('DEVICE_AUTH (ZKTeco ADMS): an allow-listed serial handshakes and updates its own device', async () => {
+      const serial = `RLS${randomUUID().slice(0, 8).toUpperCase()}`;
+      const device = await owner.device.create({
+        data: {
+          societyId: b.societyId, deviceUid: serial, name: 'Fingerprint reader', protocol: 'ZKTECO_ADMS',
+          pushAllowedIps: ['127.0.0.1'],
+        },
+      });
+      await http().get(`/api/v1/iclock/cdata?SN=${serial}`).expect(200);
+      expect((await owner.device.findUniqueOrThrow({ where: { id: device.id } })).lastSeenAt).not.toBeNull();
+    });
+
+    it('TENANT_RESOLVE (payment webhook): a webhook settles the invoice in its own society', async () => {
+      const event = {
+        event: 'payment.captured',
+        payload: { payment: { entity: { id: `pay_rls_${randomUUID().slice(0, 8)}`, amount: 1000, currency: 'INR', notes: { invoiceId: b.invoiceId } } } },
+      };
+      await http().post('/api/v1/webhooks/payments/razorpay').send(event).expect(200);
+      expect((await owner.maintenanceInvoice.findUniqueOrThrow({ where: { id: b.invoiceId } })).status).toBe('PAID');
+    });
+
+    it('BIOMETRIC_TEMPLATE_PRELOAD: boot loads consented templates of every society', () => {
+      const registry = app.get(BiometricsService)['templateRegistry'];
+      expect(registry.has(`${a.societyId}:${a.templateHash}`)).toBe(true);
+      expect(registry.has(`${b.societyId}:${b.templateHash}`)).toBe(true);
     });
 
     it('PRIVACY_EXPORT / PRIVACY_ERASURE: a subject exports and checks erasure across societies', async () => {
