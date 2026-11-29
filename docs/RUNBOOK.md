@@ -7,7 +7,8 @@ repository root on the host and the production compose file:
 alias sos='docker compose -f docker-compose.prod.yml'
 ```
 
-Keep `.env.production` and generated broker credentials in the secret manager;
+Keep the [Compose secret files](DEPLOYMENT.md#1-configure-secrets) and generated
+broker credentials in the secret manager;
 never paste their values into an incident channel.
 
 ## First five minutes
@@ -47,7 +48,7 @@ sos logs --tail=200 api
 
 | Symptom | Likely cause | Action |
 | --- | --- | --- |
-| `api` restarting, log says `Invalid configuration: ...` | Missing/invalid `.env.production` value | Fix the named variable, `sos up -d api` |
+| `api` restarting, log says `Invalid configuration: ...` | Missing, unreadable or invalid `infrastructure/docker/secrets/api_config` | Check file ownership (`10001:10001`), mode (`600`) and the named setting, then run `sos up -d --force-recreate api` |
 | `api` restarting, `P1001`/`P1000` | PostgreSQL not ready or wrong `DATABASE_URL` | Check `sos logs postgres`; verify credentials |
 | `api` restarts after a deploy | Failed migration | Read the migration error; restore the pre-deploy dump if irreversible |
 | `nginx` unhealthy | API or web unhealthy | `sos ps`; Nginx depends on both being healthy |
@@ -127,8 +128,10 @@ To rotate broker credentials:
 1. Use `mosquitto_passwd` without `-c` to update only the affected username in
    the existing password file. Preserve the ACL, uid 1883 and mode 600. The
    bootstrap script is for first-time setup.
-2. If rotating `societyos-api`, update `MQTT_PASSWORD` for the API in
-   `.env.production`. If rotating a controller, update only that device.
+2. If rotating `societyos-api`, update `MQTT_PASSWORD` in
+   `infrastructure/docker/secrets/api_config` and the `-P` line in
+   `infrastructure/docker/secrets/mqtt_health_options`. Preserve their
+   permissions. If rotating a controller, update only that device.
 3. Restart the affected services:
 
    ```bash
@@ -213,18 +216,20 @@ uses per-process limits.
   ```
 
 - Redis data is disposable; `redis_data` can be recreated if corrupted.
-- `redis: degraded` with `NOAUTH`/`WRONGPASS` in `sos logs api` means the
-  password in `REDIS_URL` does not match `infrastructure/docker/redis/password`.
+- `redis: degraded` with `NOAUTH`/`WRONGPASS` in `sos logs api` means the password
+  in `api_config`'s `REDIS_URL` differs from `infrastructure/docker/redis/password`.
   To rotate, write a new password to the file, update `REDIS_URL` to match, then
   `sos up -d --force-recreate redis api`.
 
 ## Restore and disaster recovery
 
 1. Provision the host and check out the same revision.
-2. Restore `.env.production`, `infrastructure/docker/redis/password` and the
-   Mosquitto `passwd`/`acl` files from the secret manager. The Mosquitto files
-   must be owned by uid 1883 with mode 600. Restore ownership and permissions
-   without regenerating the files so existing device entries remain valid.
+2. Restore `api_config`, `postgres_password` and `mqtt_health_options` to
+   `infrastructure/docker/secrets/`. Restore `infrastructure/docker/redis/password`
+   and Mosquitto's `passwd` and `acl` from the same backup. Apply the
+   [deployment permissions](DEPLOYMENT.md#1-configure-secrets) and restore any
+   custom `POSTGRES_USER` and `POSTGRES_DB` settings for Compose. If the backup
+   predates Docker secrets, follow the [configuration migration steps](DEPLOYMENT.md#migrate-an-existing-envproduction-deployment).
 3. Start PostgreSQL and wait until it is healthy. Set `DUMP` to the verified
    archive. The restore script restarts the application services and their
    dependencies after the database transaction commits. Start the proxy last.

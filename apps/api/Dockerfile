@@ -24,8 +24,8 @@ RUN pnpm --filter @societyos/api exec prisma generate \
 
 FROM ${NODE_IMAGE} AS runner
 RUN apk add --no-cache openssl \
-  && addgroup -S societyos \
-  && adduser -S societyos -G societyos
+  && addgroup -S -g 10001 societyos \
+  && adduser -S -u 10001 -G societyos societyos
 WORKDIR /app
 ENV NODE_ENV=production
 
