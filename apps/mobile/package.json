@@ -12,20 +12,20 @@
     "test": "tsx --test test/mobile.test.ts"
   },
   "dependencies": {
-    "@babel/runtime": "^8.1.0",
-    "expo": "~58.0.26",
-    "expo-secure-store": "^58.0.2",
-    "expo-status-bar": "~58.0.4",
+    "@babel/runtime": "^8.1.3",
+    "expo": "~58.1.0",
+    "expo-secure-store": "^58.0.3",
+    "expo-status-bar": "~58.0.5",
     "qrcode": "^1.5.4",
     "react": "19.3.1",
     "react-native": "0.88.1",
     "react-native-svg": "15.16.1"
   },
   "devDependencies": {
-    "@babel/core": "^8.1.0",
+    "@babel/core": "^8.1.3",
     "@types/qrcode": "^1.5.6",
-    "@types/react": "~19.3.0",
+    "@types/react": "~19.3.3",
     "tsx": "^4.23.15",
-    "typescript": "^5.9.3"
+    "typescript": "^7.0.2"
   }
 }
