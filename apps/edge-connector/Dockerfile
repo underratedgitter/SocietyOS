@@ -1,5 +1,5 @@
 # Build context: repository root.  docker build -f apps/edge-connector/Dockerfile -t societyos-edge .
-FROM node:24-slim
+FROM node:26-slim
 RUN corepack enable
 WORKDIR /app
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
