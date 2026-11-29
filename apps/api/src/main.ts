@@ -13,6 +13,7 @@ import { createMetricsServer, METRICS_PORT } from './common/metrics';
 import { requestTelemetry } from './common/request-telemetry';
 import { PrismaService } from './common/prisma.service';
 import { RateLimitService } from './common/rate-limit.service';
+import { runWithRlsBypass } from './common/rls-context';
 import { MqttService } from './devices/mqtt.service';
 
 async function bootstrap(): Promise<void> {
@@ -118,18 +119,21 @@ async function bootstrap(): Promise<void> {
         await tx.$queryRaw`SELECT 1`;
         return true;
       }, probeOptions),
-      outboxDepth: () => prisma.$transaction(async (tx) => {
-        await tx.$executeRaw`SET LOCAL statement_timeout = '1500ms'`;
-        const rows = await tx.notification.groupBy({
-          by: ['status'],
-          where: { status: { in: ['PENDING', 'FAILED'] } },
-          _count: { _all: true },
-        });
-        return {
-          pending: rows.find((row) => row.status === 'PENDING')?._count._all ?? 0,
-          failed: rows.find((row) => row.status === 'FAILED')?._count._all ?? 0,
-        };
-      }, probeOptions),
+      outboxDepth: () =>
+        runWithRlsBypass('METRICS_OUTBOX_DEPTH', () =>
+          prisma.$transaction(async (tx) => {
+            await tx.$executeRaw`SET LOCAL statement_timeout = '1500ms'`;
+            const rows = await tx.notification.groupBy({
+              by: ['status'],
+              where: { status: { in: ['PENDING', 'FAILED'] } },
+              _count: { _all: true },
+            });
+            return {
+              pending: rows.find((row) => row.status === 'PENDING')?._count._all ?? 0,
+              failed: rows.find((row) => row.status === 'FAILED')?._count._all ?? 0,
+            };
+          }, probeOptions),
+        ),
       mqttConnected: () => mqtt.connected,
       redisReady: () => rateLimit.redisReady,
     });

@@ -8,6 +8,7 @@ import { AppException } from '../common/app.exception';
 import { constantTimeEqual, parseCookies } from '../common/crypto.util';
 import { PrismaService } from '../common/prisma.service';
 import { RateLimitService } from '../common/rate-limit.service';
+import { runWithRlsBypass } from '../common/rls-context';
 import { getEnv } from '../config';
 import { AuthService } from './auth.service';
 import { setAuthCookies } from './cookie.helper';
@@ -100,13 +101,13 @@ export class OidcController {
     @Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() user: JwtUser, @Req() req: AuthedRequest,
   ) {
     this.assertOrigin(req);
-    await this.prisma.$transaction(async (tx) => {
+    await runWithRlsBypass('AUTH_OIDC_AUDIT', () => this.prisma.$transaction(async (tx) => {
       const result = await tx.oidcIdentity.deleteMany({ where: { id, userId: user.sub } });
       if (result.count !== 1) throw AppException.notFound('OIDC_IDENTITY_NOT_FOUND', 'Linked identity not found.');
       await tx.auditLog.create({
         data: { actorUserId: user.sub, action: 'OIDC_IDENTITY_UNLINKED', entityType: 'OidcIdentity', entityId: id },
       });
-    });
+    }));
     return { ok: true };
   }
 
@@ -149,14 +150,14 @@ export class OidcController {
       setAuthCookies(res, result);
       return { user: result.user, expiresIn: result.expiresIn };
     } catch (error) {
-      await this.prisma.auditLog.create({
+      await runWithRlsBypass('AUTH_OIDC_AUDIT', () => this.prisma.auditLog.create({
         data: {
           actorUserId: link?.userId,
           action: link ? 'OIDC_LINK_FAILED' : 'OIDC_SIGN_IN_FAILED',
           entityType: 'OidcIdentity',
           meta: { reason: error instanceof AppException ? error.code : 'OIDC_INTERNAL_ERROR' },
         },
-      });
+      }));
       throw error;
     }
   }
@@ -175,7 +176,7 @@ export class OidcController {
 
   private async saveLink(claims: OidcIdentityClaims, link: LinkAuthorization): Promise<void> {
     try {
-      await this.prisma.$transaction(async (tx) => {
+      await runWithRlsBypass('AUTH_OIDC_AUDIT', () => this.prisma.$transaction(async (tx) => {
         const [user] = await tx.$queryRaw<{ passwordHash: string }[]>`
           SELECT u."passwordHash" FROM "Session" s JOIN "User" u ON u."id" = s."userId"
           WHERE s."id" = ${link.sessionId}::uuid AND u."id" = ${link.userId}::uuid
@@ -190,7 +191,7 @@ export class OidcController {
             actorUserId: link.userId, action: 'OIDC_IDENTITY_LINKED', entityType: 'OidcIdentity', entityId: identity.id,
           },
         });
-      });
+      }));
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw AppException.conflict('OIDC_ALREADY_LINKED', 'This provider account is already linked.');

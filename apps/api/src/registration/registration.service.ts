@@ -3,6 +3,7 @@ import { Prisma, VisitorCategory } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { AppException } from '../common/app.exception';
 import { PrismaService } from '../common/prisma.service';
+import { runWithRlsBypass, runWithSociety } from '../common/rls-context';
 import { AuthService } from '../auth/auth.service';
 import { CredentialsService } from '../visitors/credentials.service';
 import { RateLimitService } from '../common/rate-limit.service';
@@ -51,27 +52,31 @@ export class RegistrationService {
   ) {}
 
   async listPublicSocieties() {
-    return this.prisma.society.findMany({
-      select: {
-        id: true,
-        name: true,
-        slug: true,
-        timezone: true,
-      },
-      orderBy: { name: 'asc' },
-    });
+    return runWithRlsBypass('PUBLIC_SOCIETY_DIRECTORY', () =>
+      this.prisma.society.findMany({
+        select: {
+          id: true,
+          name: true,
+          slug: true,
+          timezone: true,
+        },
+        orderBy: { name: 'asc' },
+      }),
+    );
   }
 
   async listPublicFlats(societyId: string) {
-    const flats = await this.prisma.flat.findMany({
-      where: { building: { societyId } },
-      include: {
-        building: {
-          select: { id: true, name: true },
+    const flats = await runWithSociety(societyId, () =>
+      this.prisma.flat.findMany({
+        where: { building: { societyId } },
+        include: {
+          building: {
+            select: { id: true, name: true },
+          },
         },
-      },
-      orderBy: [{ building: { name: 'asc' } }, { flatNumber: 'asc' }],
-    });
+        orderBy: [{ building: { name: 'asc' } }, { flatNumber: 'asc' }],
+      }),
+    );
 
     return flats.map((flat) => ({
       id: flat.id,
@@ -83,6 +88,10 @@ export class RegistrationService {
   }
 
   async registerUser(dto: RegisterUserDto, userAgent?: string) {
+    return runWithSociety(dto.societyId, () => this.registerUserInSociety(dto, userAgent));
+  }
+
+  private async registerUserInSociety(dto: RegisterUserDto, userAgent?: string) {
     const email = dto.email.toLowerCase().trim();
     const existing = await this.prisma.user.findUnique({ where: { email } });
     if (existing) {
@@ -183,6 +192,10 @@ export class RegistrationService {
   }
 
   async selfRegisterVisitor(dto: SelfRegisterVisitorDto, ip = 'unknown') {
+    return runWithSociety(dto.societyId, () => this.selfRegisterVisitorInSociety(dto, ip));
+  }
+
+  private async selfRegisterVisitorInSociety(dto: SelfRegisterVisitorDto, ip = 'unknown') {
     const rateLimitKey = `visitor:self-register:ip:${ip}`;
     const limit = await this.rateLimit.hit(rateLimitKey, publicIpRateLimit(ip, 15, 500), 15 * 60, { failClosed: true });
     if (!limit.allowed) {

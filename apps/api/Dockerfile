@@ -43,4 +43,4 @@ EXPOSE 4000
 # Migrations are idempotent and run once per container start before serving.
 # `exec` makes node PID 1 so SIGTERM reaches Nest's shutdown hooks instead of
 # being swallowed by sh (which would force a SIGKILL after the stop timeout).
-CMD ["sh", "-c", "node -e \"require('./dist/config').getEnv()\" && node_modules/.bin/prisma migrate deploy && exec node dist/main.js"]
+CMD ["sh", "-c", "node -e \"const env = require('./dist/config').getEnv(); require('child_process').execFileSync('./node_modules/.bin/prisma', ['migrate', 'deploy'], { stdio: 'inherit', env: { ...process.env, DATABASE_URL: env.migrationDatabaseUrl } });\" && exec node dist/main.js"]

@@ -13,7 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  DATABASE_URL: postgresql://societyos:societyos@localhost:5432/societyos?schema=public
+  DATABASE_URL: postgresql://societyos_app:societyos_app_ci_password@localhost:5432/societyos?schema=public
+  MIGRATION_DATABASE_URL: postgresql://societyos:societyos@localhost:5432/societyos?schema=public
   REDIS_URL: redis://localhost:6379
   MQTT_URL: mqtt://localhost:1883
   MQTT_TEST_URL: mqtt://localhost:1883
@@ -77,9 +78,19 @@ jobs:
         run: pnpm --filter @societyos/api exec prisma generate
 
       - name: Apply migrations
+        env:
+          DATABASE_URL: ${{ env.MIGRATION_DATABASE_URL }}
         run: pnpm --filter @societyos/api db:deploy
 
+      - name: Provision non-owner application role for RLS
+        run: |
+          printf '%s\n' 'societyos_app_ci_password' | \
+            PGHOST=localhost PGPORT=5432 POSTGRES_USER=societyos POSTGRES_DB=societyos \
+            OWNER_PASSWORD=societyos sh infrastructure/scripts/setup-postgres-app-role.sh
+
       - name: Seed demo data
+        env:
+          DATABASE_URL: ${{ env.MIGRATION_DATABASE_URL }}
         run: pnpm --filter @societyos/api db:seed
 
       - name: Lint

@@ -2,6 +2,7 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import { createHmac } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
+import { runWithRlsBypass } from '../common/rls-context';
 import { getEnv } from '../config';
 import { SmsDispatcherService } from './sms-dispatcher.service';
 import { WhatsappDispatcherService } from './whatsapp-dispatcher.service';
@@ -276,7 +277,16 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     if (this.running) return;
     this.running = true;
     try {
-      const now = new Date();
+      await runWithRlsBypass('NOTIFICATION_OUTBOX_DRAIN', () => this.drainPending());
+    } catch (error) {
+      this.logger.warn(`Outbox drain failed: ${String(error)}`);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async drainPending(): Promise<void> {
+    const now = new Date();
       const pending = await this.prisma.notification.findMany({
         where: {
           status: 'PENDING',
@@ -335,11 +345,6 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
           this.logger.warn(`Notification ${notification.id} delivery failed (attempt ${attempts}): ${String(error)}`);
         }
       }
-    } catch (error) {
-      this.logger.warn(`Outbox drain failed: ${String(error)}`);
-    } finally {
-      this.running = false;
-    }
   }
 
   /** Removes plaintext credentials (PIN, and the pass link that carries the QR token). */

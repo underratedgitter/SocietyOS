@@ -8,6 +8,7 @@ import { RateLimitService } from '../../common/rate-limit.service';
 import { AuthedRequest } from '../../auth/jwt-auth.guard';
 import { sha256 } from '../../common/crypto.util';
 import { paramStr } from '../../common/params';
+import { runWithRlsBypass, setRequestSocietyId } from '../../common/rls-context';
 
 export const PUSH_PROTOCOL_KEY = 'devicePushProtocol';
 /** Declares which device protocol a push route serves; the guard rejects any other device. */
@@ -62,10 +63,12 @@ export class PushDeviceGuard implements CanActivate {
     const token = paramStr(request.params?.token as string | string[] | undefined).trim();
     const credential =
       token.length >= 20 && token.length <= 256
-        ? await this.prisma.deviceCredential.findUnique({
-            where: { tokenHash: sha256(token) },
-            include: { device: true },
-          })
+        ? await runWithRlsBypass('PUSH_DEVICE_AUTH', () =>
+            this.prisma.deviceCredential.findUnique({
+              where: { tokenHash: sha256(token) },
+              include: { device: true },
+            }),
+          )
         : null;
     if (!credential || credential.revokedAt) {
       // Throttle token guessing per source address; successful traffic is not counted here.
@@ -86,6 +89,7 @@ export class PushDeviceGuard implements CanActivate {
     const limit = await this.rateLimit.hit(`device-push:${device.id}`, PUSH_RATE_LIMIT_PER_MINUTE, 60);
     if (!limit.allowed) throw AppException.tooMany();
 
+    setRequestSocietyId(device.societyId);
     request.device = {
       id: device.id,
       deviceUid: device.deviceUid,

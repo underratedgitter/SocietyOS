@@ -8,7 +8,7 @@ if (process.env.NODE_ENV === 'production') {
   throw new Error('Demo seed is disabled in production');
 }
 
-const prisma = new PrismaClient();
+const prisma = new PrismaClient({ datasourceUrl: process.env.MIGRATION_DATABASE_URL?.trim() || process.env.DATABASE_URL });
 const env = getEnv();
 const DEMO_PASSWORD = 'Society#2026';
 

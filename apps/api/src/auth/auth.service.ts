@@ -5,6 +5,7 @@ import * as jwt from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../common/prisma.service';
 import { AppException } from '../common/app.exception';
+import { runWithRlsBypass } from '../common/rls-context';
 import {
   constantTimeEqual, decryptSecret, encryptSecret, generateTemporaryPassword, randomToken, sha256,
 } from '../common/crypto.util';
@@ -63,7 +64,7 @@ export class AuthService {
   }
 
   async loginWithOidc(identity: OidcIdentityClaims, userAgent?: string) {
-    return this.prisma.$transaction(async (tx) => {
+    return runWithRlsBypass('AUTH_OIDC_LOGIN', () => this.prisma.$transaction(async (tx) => {
       const link = await tx.oidcIdentity.findUnique({
         where: { issuer_subject: { issuer: identity.issuer, subject: identity.subject } },
         select: { id: true, user: true },
@@ -78,7 +79,7 @@ export class AuthService {
         tx, link.user.id, link.id, 'mfaRequired' in result ? 'OIDC_MFA_REQUIRED' : 'OIDC_SIGN_IN_SUCCEEDED',
       );
       return result;
-    });
+    }));
   }
 
   private async completePrimarySignIn(
@@ -115,78 +116,80 @@ export class AuthService {
   }
 
   async verifyMfa(claims: MfaChallengeClaims, code: string, userAgent?: string) {
-    const user = await this.prisma.user.findUnique({ where: { id: claims.userId } });
-    if (!user) throw AppException.unauthorized('INVALID_MFA_CHALLENGE', 'Sign in again to continue');
-    const fail = async (challengeInvalid = false): Promise<never> => {
-      await this.prisma.auditLog.create({
-        data: { actorUserId: user.id, action: 'MFA_VERIFY_FAILED', entityType: 'User', entityId: user.id },
-      });
-      if (claims.oidcIdentityId) {
-        await this.auditOidc(this.prisma, user.id, claims.oidcIdentityId, 'OIDC_SIGN_IN_FAILED');
+    return runWithRlsBypass('AUTH_MFA_VERIFY', async () => {
+      const user = await this.prisma.user.findUnique({ where: { id: claims.userId } });
+      if (!user) throw AppException.unauthorized('INVALID_MFA_CHALLENGE', 'Sign in again to continue');
+      const fail = async (challengeInvalid = false): Promise<never> => {
+        await this.prisma.auditLog.create({
+          data: { actorUserId: user.id, action: 'MFA_VERIFY_FAILED', entityType: 'User', entityId: user.id },
+        });
+        if (claims.oidcIdentityId) {
+          await this.auditOidc(this.prisma, user.id, claims.oidcIdentityId, 'OIDC_SIGN_IN_FAILED');
+        }
+        throw challengeInvalid
+          ? AppException.unauthorized('INVALID_MFA_CHALLENGE', 'Sign in again to get a new verification challenge')
+          : AppException.unauthorized('INVALID_MFA_CODE', 'Invalid or already used verification code');
+      };
+      const enrolling = !!claims.pendingSecret;
+      if (
+        user.mfaRevision !== claims.revision ||
+        !constantTimeEqual(mfaPasswordBinding(user.passwordHash), claims.passwordBinding) ||
+        enrolling === !!user.mfaEnrollmentId
+      ) {
+        return fail(true);
       }
-      throw challengeInvalid
-        ? AppException.unauthorized('INVALID_MFA_CHALLENGE', 'Sign in again to get a new verification challenge')
-        : AppException.unauthorized('INVALID_MFA_CODE', 'Invalid or already used verification code');
-    };
-    const enrolling = !!claims.pendingSecret;
-    if (
-      user.mfaRevision !== claims.revision ||
-      !constantTimeEqual(mfaPasswordBinding(user.passwordHash), claims.passwordBinding) ||
-      enrolling === !!user.mfaEnrollmentId
-    ) {
-      return fail(true);
-    }
-    const memberships = await this.activeMemberships(user.id, user.isPlatformAdmin, this.prisma);
-    if (!requiresMfa(user, memberships)) return fail(true);
+      const memberships = await this.activeMemberships(user.id, user.isPlatformAdmin, this.prisma);
+      if (!requiresMfa(user, memberships)) return fail(true);
 
-    const ciphertext = claims.pendingSecret ?? user.mfaSecret;
-    if (!ciphertext) return fail(true);
-    const secret = /^[0-9]{6}$/.test(code)
-      ? decryptSecret(ciphertext, `mfa-${enrolling ? 'pending' : 'enrolled'}:${user.id}`)
-      : null;
-    const step = secret ? matchTotpStep(secret, code, Date.now(), user.mfaLastStep) : null;
-    const allowRecovery = !enrolling && !claims.oidcIdentityId;
-    const recoveryHash = allowRecovery && /^[A-Za-z0-9_-]{22}$/.test(code) ? sha256(code) : null;
-    const remainingHashes = recoveryHash
-      ? user.mfaRecoveryHashes.filter((hash) => !constantTimeEqual(hash, recoveryHash))
-      : user.mfaRecoveryHashes;
-    const usedRecovery = remainingHashes.length < user.mfaRecoveryHashes.length;
-    if (step === null && !usedRecovery) return fail();
+      const ciphertext = claims.pendingSecret ?? user.mfaSecret;
+      if (!ciphertext) return fail(true);
+      const secret = /^[0-9]{6}$/.test(code)
+        ? decryptSecret(ciphertext, `mfa-${enrolling ? 'pending' : 'enrolled'}:${user.id}`)
+        : null;
+      const step = secret ? matchTotpStep(secret, code, Date.now(), user.mfaLastStep) : null;
+      const allowRecovery = !enrolling && !claims.oidcIdentityId;
+      const recoveryHash = allowRecovery && /^[A-Za-z0-9_-]{22}$/.test(code) ? sha256(code) : null;
+      const remainingHashes = recoveryHash
+        ? user.mfaRecoveryHashes.filter((hash) => !constantTimeEqual(hash, recoveryHash))
+        : user.mfaRecoveryHashes;
+      const usedRecovery = remainingHashes.length < user.mfaRecoveryHashes.length;
+      if (step === null && !usedRecovery) return fail();
 
-    const recoveryCodes = enrolling ? Array.from({ length: 10 }, () => randomToken(16)) : undefined;
-    const enrollmentId = user.mfaEnrollmentId ?? randomUUID();
-    const tokens = await this.prisma.$transaction(async (tx) => {
-      if (claims.oidcIdentityId && !await this.lockOidcIdentity(tx, claims.oidcIdentityId, user.id)) return null;
-      const updated = await tx.user.updateMany({
-        where: { id: user.id, mfaRevision: claims.revision, passwordHash: user.passwordHash },
-        data: {
-          mfaRevision: { increment: 1 },
-          ...(step !== null ? { mfaLastStep: step } : {}),
-          ...(enrolling && secret ? {
-            mfaSecret: encryptSecret(secret, `mfa-enrolled:${user.id}`),
-            mfaEnrollmentId: enrollmentId,
-          } : {}),
-          mfaRecoveryHashes: recoveryCodes?.map(sha256) ?? remainingHashes,
-        },
-      });
-      if (updated.count !== 1) return null;
-      if (enrolling || usedRecovery) {
-        await tx.auditLog.create({
+      const recoveryCodes = enrolling ? Array.from({ length: 10 }, () => randomToken(16)) : undefined;
+      const enrollmentId = user.mfaEnrollmentId ?? randomUUID();
+      const tokens = await this.prisma.$transaction(async (tx) => {
+        if (claims.oidcIdentityId && !await this.lockOidcIdentity(tx, claims.oidcIdentityId, user.id)) return null;
+        const updated = await tx.user.updateMany({
+          where: { id: user.id, mfaRevision: claims.revision, passwordHash: user.passwordHash },
           data: {
-            actorUserId: user.id,
-            action: enrolling ? 'MFA_ENROLLED' : 'MFA_RECOVERY_CODE_USED',
-            entityType: 'User',
-            entityId: user.id,
+            mfaRevision: { increment: 1 },
+            ...(step !== null ? { mfaLastStep: step } : {}),
+            ...(enrolling && secret ? {
+              mfaSecret: encryptSecret(secret, `mfa-enrolled:${user.id}`),
+              mfaEnrollmentId: enrollmentId,
+            } : {}),
+            mfaRecoveryHashes: recoveryCodes?.map(sha256) ?? remainingHashes,
           },
         });
-      }
-      if (claims.oidcIdentityId) {
-        await this.auditOidc(tx, user.id, claims.oidcIdentityId, 'OIDC_SIGN_IN_SUCCEEDED');
-      }
-      return this.issueTokens(user, userAgent, tx, enrollmentId);
+        if (updated.count !== 1) return null;
+        if (enrolling || usedRecovery) {
+          await tx.auditLog.create({
+            data: {
+              actorUserId: user.id,
+              action: enrolling ? 'MFA_ENROLLED' : 'MFA_RECOVERY_CODE_USED',
+              entityType: 'User',
+              entityId: user.id,
+            },
+          });
+        }
+        if (claims.oidcIdentityId) {
+          await this.auditOidc(tx, user.id, claims.oidcIdentityId, 'OIDC_SIGN_IN_SUCCEEDED');
+        }
+        return this.issueTokens(user, userAgent, tx, enrollmentId);
+      });
+      if (!tokens) return fail(true);
+      return { ...tokens, user: this.toSafeUser(user), recoveryCodes };
     });
-    if (!tokens) return fail(true);
-    return { ...tokens, user: this.toSafeUser(user), recoveryCodes };
   }
 
   async resetMfa(actor: { sub: string; isPlatformAdmin: boolean }, userId: string) {
@@ -196,7 +199,7 @@ export class AuthService {
     if (actor.sub.toLowerCase() === userId.toLowerCase()) {
       throw AppException.forbidden('MFA_SELF_RESET_FORBIDDEN', 'Ask another platform administrator to reset your MFA');
     }
-    await this.prisma.$transaction(async (tx) => {
+    await runWithRlsBypass('PLATFORM_MFA_RESET', () => this.prisma.$transaction(async (tx) => {
       const updated = await tx.user.updateMany({
         where: { id: userId },
         data: {
@@ -215,7 +218,7 @@ export class AuthService {
           action: 'MFA_ADMIN_RESET', entityType: 'User', entityId: userId,
         },
       });
-    });
+    }));
     return { ok: true };
   }
 
@@ -233,7 +236,7 @@ export class AuthService {
     }
 
     const now = new Date();
-    const result = await this.prisma.$transaction(async (tx) => {
+    const result = await runWithRlsBypass('AUTH_TOKEN_REFRESH', () => this.prisma.$transaction(async (tx) => {
       const revoked = await tx.session.updateMany({
         where: { id: session.id, revokedAt: null, expiresAt: { gt: now } },
         data: { revokedAt: now },
@@ -259,7 +262,7 @@ export class AuthService {
       }
       const tokens = await this.issueTokens(session.user, userAgent ?? session.userAgent ?? undefined, tx, enrollmentId);
       return { tokens, user: session.user };
-    });
+    }));
     return { ...result.tokens, user: this.toSafeUser(result.user) };
   }
 
@@ -297,19 +300,19 @@ export class AuthService {
     const tokens = await this.issueTokens(updated, undefined, this.prisma, verifiedEnrollment(
       updated, { mfaEnrollmentId: enrollmentId ?? null },
     ));
-    await this.prisma.auditLog.create({
+    await runWithRlsBypass('AUTH_PASSWORD_CHANGE_AUDIT', () => this.prisma.auditLog.create({
       data: {
         actorUserId: userId,
         action: 'PASSWORD_CHANGED',
         entityType: 'User',
         entityId: userId,
       },
-    }).catch(() => undefined);
+    })).catch(() => undefined);
     return { ...tokens, user: this.toSafeUser(updated) };
   }
 
   async me(userId: string) {
-    const user = await this.prisma.user.findUnique({
+    const user = await runWithRlsBypass('AUTH_ME_PROFILE', () => this.prisma.user.findUnique({
       where: { id: userId },
       include: {
         memberships: {
@@ -324,7 +327,7 @@ export class AuthService {
           orderBy: { createdAt: 'asc' },
         },
       },
-    });
+    }));
     if (!user) throw AppException.unauthorized('INVALID_SESSION');
     return {
       user: this.toSafeUser(user),
@@ -407,10 +410,10 @@ export class AuthService {
     db: Prisma.TransactionClient | PrismaService,
   ): Promise<{ role: MembershipRole }[]> {
     if (isPlatformAdmin) return [];
-    const active = await db.societyMembership.findMany({
+    const active = await runWithRlsBypass('AUTH_LOGIN_MEMBERSHIPS', () => db.societyMembership.findMany({
       where: { userId, status: 'ACTIVE' },
       select: { role: true },
-    });
+    }));
     if (active.length === 0) {
       throw AppException.forbidden('ACCOUNT_DISABLED', 'This account has no active society membership');
     }

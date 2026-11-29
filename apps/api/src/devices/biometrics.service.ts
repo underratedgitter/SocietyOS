@@ -5,6 +5,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../common/audit.service';
 import { AppException } from '../common/app.exception';
+import { runWithRlsBypass } from '../common/rls-context';
 import { getEnv } from '../config';
 import { GateAdapterFactory } from './adapters/gate-adapter.factory';
 import { MqttService } from './mqtt.service';
@@ -63,7 +64,9 @@ export class BiometricsService implements OnModuleInit {
       // DPDP Act 2023 Compliance:
       // Only preload explicitly consented and persisted biometric records.
       // Automatic boot-time consent synthesis is removed to prevent unlawful data processing.
-      const persistedTemplates = await this.prisma.biometricTemplate.findMany();
+      const persistedTemplates = await runWithRlsBypass('BIOMETRIC_TEMPLATE_PRELOAD', () =>
+        this.prisma.biometricTemplate.findMany(),
+      );
       for (const tmpl of persistedTemplates) {
         this.templateRegistry.set(`${tmpl.societyId}:${tmpl.templateHash}`, {
           userId: tmpl.userId,

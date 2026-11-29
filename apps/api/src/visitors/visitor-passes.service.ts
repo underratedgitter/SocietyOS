@@ -4,6 +4,7 @@ import { PrismaService } from '../common/prisma.service';
 import { AuthzService } from '../common/authz.service';
 import { AppException } from '../common/app.exception';
 import { AuditService } from '../common/audit.service';
+import { runWithRlsBypass, runWithSociety, setRequestSocietyId } from '../common/rls-context';
 import { JwtUser } from '../auth/jwt-auth.guard';
 import { CredentialsService, GeneratedCredential } from './credentials.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -276,16 +277,23 @@ export class VisitorPassesService {
   }
 
   async list(caller: JwtUser, query: ListPassesQueryDto) {
+    if (query.societyId) {
+      return runWithSociety(query.societyId, () => this.listScoped(caller, query));
+    }
+    return runWithRlsBypass('PASS_LIST_CROSS_SOCIETY', () => this.listScoped(caller, query));
+  }
+
+  private async listScoped(caller: JwtUser, query: ListPassesQueryDto) {
     const limit = query.limit ?? 50;
     const where: Prisma.VisitorPassWhereInput = {};
+    const context = query.societyId ? await this.authz.society(caller.sub, query.societyId) : null;
     const ownFlats = await this.prisma.residentFlatMembership.findMany({
       where: { userId: caller.sub, endedAt: null },
       select: { flatId: true },
     });
     const ownFlatIds = ownFlats.map((link) => link.flatId);
 
-    if (query.societyId) {
-      const context = await this.authz.society(caller.sub, query.societyId);
+    if (query.societyId && context) {
       if (context.role === 'RESIDENT') {
         where.societyId = query.societyId;
         where.flatId = { in: ownFlatIds };
@@ -620,8 +628,11 @@ export class VisitorPassesService {
   }
 
   private async loadPassOr404(passId: string) {
-    const pass = await this.prisma.visitorPass.findUnique({ where: { id: passId } });
+    const pass = await runWithRlsBypass('RESOLVE_PASS_TENANT', () =>
+      this.prisma.visitorPass.findUnique({ where: { id: passId } }),
+    );
     if (!pass) throw AppException.notFound('PASS_NOT_FOUND', 'Visitor pass not found');
+    setRequestSocietyId(pass.societyId);
     return pass;
   }
 

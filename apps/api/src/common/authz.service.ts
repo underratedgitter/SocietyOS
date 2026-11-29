@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Building, Device, Flat, MembershipRole, SocietyMembership } from '@prisma/client';
 import { PrismaService } from './prisma.service';
 import { AppException } from './app.exception';
+import { getRlsSocietyId, runWithRlsBypass, setRequestSocietyId } from './rls-context';
 
 export interface SocietyContext {
   societyId: string;
@@ -37,6 +38,7 @@ export class AuthzService {
     societyId: string,
     roles?: MembershipRole[],
   ): Promise<SocietyContext> {
+    setRequestSocietyId(societyId);
     const membership = await this.prisma.societyMembership.findUnique({
       where: { societyId_userId: { societyId, userId } },
     });
@@ -48,6 +50,7 @@ export class AuthzService {
   }
 
   async societyMembership(userId: string, societyId: string): Promise<SocietyMembership> {
+    setRequestSocietyId(societyId);
     const membership = await this.prisma.societyMembership.findUnique({
       where: { societyId_userId: { societyId, userId } },
     });
@@ -58,11 +61,19 @@ export class AuthzService {
   }
 
   async flat(userId: string, flatId: string, roles?: MembershipRole[]): Promise<FlatContext> {
-    const flat = await this.prisma.flat.findUnique({
-      where: { id: flatId },
-      include: { building: true },
-    });
+    const flat = getRlsSocietyId()
+      ? await this.prisma.flat.findUnique({
+          where: { id: flatId },
+          include: { building: true },
+        })
+      : await runWithRlsBypass('AUTHZ_RESOLVE_FLAT', () =>
+          this.prisma.flat.findUnique({
+            where: { id: flatId },
+            include: { building: true },
+          }),
+        );
     if (!flat) throw AppException.notFound('FLAT_NOT_FOUND', 'Flat not found');
+    setRequestSocietyId(flat.building.societyId);
     const membership = await this.prisma.societyMembership.findUnique({
       where: { societyId_userId: { societyId: flat.building.societyId, userId } },
     });
@@ -86,8 +97,13 @@ export class AuthzService {
     buildingId: string,
     roles?: MembershipRole[],
   ): Promise<BuildingContext> {
-    const building = await this.prisma.building.findUnique({ where: { id: buildingId } });
+    const building = getRlsSocietyId()
+      ? await this.prisma.building.findUnique({ where: { id: buildingId } })
+      : await runWithRlsBypass('AUTHZ_RESOLVE_BUILDING', () =>
+          this.prisma.building.findUnique({ where: { id: buildingId } }),
+        );
     if (!building) throw AppException.notFound('BUILDING_NOT_FOUND', 'Building not found');
+    setRequestSocietyId(building.societyId);
     const membership = await this.prisma.societyMembership.findUnique({
       where: { societyId_userId: { societyId: building.societyId, userId } },
     });
@@ -99,8 +115,13 @@ export class AuthzService {
   }
 
   async device(userId: string, deviceId: string, roles?: MembershipRole[]): Promise<DeviceContext> {
-    const device = await this.prisma.device.findUnique({ where: { id: deviceId } });
+    const device = getRlsSocietyId()
+      ? await this.prisma.device.findUnique({ where: { id: deviceId } })
+      : await runWithRlsBypass('AUTHZ_RESOLVE_DEVICE', () =>
+          this.prisma.device.findUnique({ where: { id: deviceId } }),
+        );
     if (!device) throw AppException.notFound('DEVICE_NOT_FOUND', 'Device not found');
+    setRequestSocietyId(device.societyId);
     const membership = await this.prisma.societyMembership.findUnique({
       where: { societyId_userId: { societyId: device.societyId, userId } },
     });

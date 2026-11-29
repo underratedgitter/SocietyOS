@@ -105,7 +105,8 @@ services:
       API_PORT: "4000"
       ENABLE_SWAGGER: "false"
       DOTENV_CONFIG_PATH: /run/secrets/api_config
-      # Prisma CLI runs in its own Node process and does not import app config.
+      # Prisma CLI and node CLIs read api_config (DATABASE_URL for the non-owner app role,
+      # MIGRATION_DATABASE_URL for the table owner used by prisma migrate deploy).
       NODE_OPTIONS: --require=dotenv/config
     secrets: [api_config]
     security_opt: ["no-new-privileges:true"]

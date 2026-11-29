@@ -1,6 +1,7 @@
 import { gateCommandOutcomes } from './metrics';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from './prisma.service';
+import { runWithRlsBypass } from './rls-context';
 import { getEnv } from '../config';
 import { lockBiometricSociety, removeBiometrics } from '../privacy/biometric-privacy';
 import { retentionCutoffs, TOMBSTONE } from '../privacy/privacy-policy';
@@ -33,7 +34,16 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
     if (this.running) return;
     this.running = true;
     try {
-      const now = new Date();
+      await runWithRlsBypass('MAINTENANCE_SWEEP', () => this.runSweep());
+    } catch (error) {
+      this.logger.warn(`Maintenance sweep failed: ${String(error)}`);
+    } finally {
+      this.running = false;
+    }
+  }
+
+  private async runSweep(): Promise<void> {
+    const now = new Date();
       const expiredCommands = await this.prisma.gateCommand.updateMany({
         where: { status: { in: ['ISSUED', 'ACKNOWLEDGED'] }, expiresAt: { lt: now } },
         data: { status: 'EXPIRED' },
@@ -203,10 +213,5 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
         UPDATE "Notification" SET payload = payload - 'pin' - 'passUrl'
         WHERE "createdAt" < ${notifCutoff} AND jsonb_typeof(payload) = 'object'
           AND (payload ? 'pin' OR payload ? 'passUrl')`;
-    } catch (error) {
-      this.logger.warn(`Maintenance sweep failed: ${String(error)}`);
-    } finally {
-      this.running = false;
-    }
   }
 }

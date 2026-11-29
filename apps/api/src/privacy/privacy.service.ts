@@ -4,6 +4,7 @@ import * as bcrypt from 'bcryptjs';
 import { AppException } from '../common/app.exception';
 import { PrismaService } from '../common/prisma.service';
 import { RateLimitService } from '../common/rate-limit.service';
+import { runWithRlsBypass, runWithSociety } from '../common/rls-context';
 import { getEnv } from '../config';
 import { BiometricsService } from '../devices/biometrics.service';
 import { activeBiometricMembership, lockBiometricSociety, removeBiometrics } from './biometric-privacy';
@@ -23,7 +24,10 @@ export class PrivacyService {
     if (subjectId !== actorId && !societyId) throw AppException.forbidden();
     const limit = await this.rateLimit.hit(`privacy:export:${actorId}`, 5, 3600, { failClosed: true });
     if (!limit.allowed) throw AppException.tooMany('Export limit reached. Try again later.');
-    return this.prisma.$transaction(async (tx) => {
+    // A self-export spans every society the subject belongs to; an offline export is one society's.
+    const run = <T>(fn: () => Promise<T>) =>
+      societyId ? runWithSociety(societyId, fn) : runWithRlsBypass('PRIVACY_SELF_EXPORT', fn);
+    return run(() => this.prisma.$transaction(async (tx) => {
       if (societyId) {
         await this.requireAdmin(tx, actorId, societyId);
         const resident = await tx.societyMembership.findFirst({
@@ -40,7 +44,7 @@ export class PrivacyService {
         action: societyId ? 'PERSONAL_DATA_EXPORT_OFFLINE' : 'PERSONAL_DATA_EXPORT',
       } });
       return data;
-    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead }));
   }
 
   async correctProfile(userId: string, correction: { name?: string; phone?: string | null; email?: string; currentPassword?: string }) {
@@ -48,7 +52,7 @@ export class PrivacyService {
     if (name === undefined && phone === undefined && email === undefined) {
       throw AppException.badRequest('NO_PROFILE_CHANGES', 'Provide a name, phone or email');
     }
-    return this.prisma.$transaction(async (tx) => {
+    return runWithRlsBypass('PRIVACY_PROFILE_CORRECTION', () => this.prisma.$transaction(async (tx) => {
       const user = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { passwordHash: true } });
       if (email !== undefined && (!currentPassword || !(await bcrypt.compare(currentPassword, user.passwordHash)))) {
         throw AppException.forbidden('PASSWORD_REQUIRED', 'Confirm your current password to change your email');
@@ -62,7 +66,7 @@ export class PrivacyService {
         actorUserId: userId, entityType: 'User', entityId: userId, action: 'PROFILE_CORRECTED',
       } });
       return profile;
-    }).catch((error: unknown) => {
+    })).catch((error: unknown) => {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw AppException.conflict('CONTACT_IN_USE', 'An account already uses that email or phone');
       }
@@ -71,11 +75,11 @@ export class PrivacyService {
   }
 
   getErasureStatus(userId: string) {
-    return this.prisma.erasureRequest.findUnique({ where: { userId } });
+    return runWithRlsBypass('PRIVACY_ERASURE', () => this.prisma.erasureRequest.findUnique({ where: { userId } }));
   }
 
   async requestErasure(userId: string) {
-    return this.prisma.$transaction(async (tx) => {
+    return runWithRlsBypass('PRIVACY_ERASURE', () => this.prisma.$transaction(async (tx) => {
       await this.lockErasure(tx);
       const subject = await tx.user.findUnique({ where: { id: userId }, select: { isPlatformAdmin: true } });
       if (!subject) throw AppException.notFound();
@@ -90,11 +94,12 @@ export class PrivacyService {
         actorUserId: userId, societyId, entityType: 'ErasureRequest', entityId: request.id, action: 'ERASURE_REQUESTED',
       } });
       return request;
-    });
+    }));
   }
 
   async reviewErasure(actorId: string, requestId: string, execute: boolean, societyId?: string) {
-    return this.prisma.$transaction(async (tx) => {
+    // Erasure removes the subject's rows in every society and checks platform-wide admins.
+    return runWithRlsBypass('PRIVACY_ERASURE', () => this.prisma.$transaction(async (tx) => {
       await this.lockErasure(tx);
       await this.requireAdmin(tx, actorId, societyId);
       const request = await tx.erasureRequest.findUnique({
@@ -130,15 +135,16 @@ export class PrivacyService {
       } });
       if (execute) this.biometrics?.evictAllForUser(subject.id);
       return this.erasureReceipt(updated);
-    });
+    }));
   }
 
   getBiometricConsent(userId: string, societyId: string) {
-    return this.prisma.biometricConsent.findUnique({ where: { societyId_userId: { societyId, userId } } });
+    return runWithSociety(societyId, () =>
+      this.prisma.biometricConsent.findUnique({ where: { societyId_userId: { societyId, userId } } }));
   }
 
   async recordBiometricConsent(userId: string, societyId: string, grant: boolean) {
-    const result = await this.prisma.$transaction(async (tx) => {
+    const result = await runWithSociety(societyId, () => this.prisma.$transaction(async (tx) => {
       await lockBiometricSociety(tx, societyId);
       if (grant && !await activeBiometricMembership(tx, societyId, userId)) throw AppException.forbidden();
       const where = { societyId_userId: { societyId, userId } };
@@ -159,7 +165,7 @@ export class PrivacyService {
         } });
       }
       return tx.biometricConsent.findUnique({ where });
-    });
+    }));
     if (!grant) this.biometrics?.evictUser(societyId, userId);
     return result;
   }

@@ -6,6 +6,7 @@ import { AuthService } from '../auth/auth.service';
 import { JwtUser } from '../auth/jwt-auth.guard';
 import { AuditService } from '../common/audit.service';
 import { AppException } from '../common/app.exception';
+import { runWithRlsBypass } from '../common/rls-context';
 import { lockBiometricSociety, removeBiometrics } from '../privacy/biometric-privacy';
 import { mergeVisitorPolicy, visitorPolicy } from './policy';
 import {
@@ -34,100 +35,104 @@ export class SocietiesService {
     this.assertTimezone(dto.timezone || 'Asia/Kolkata');
     const adminEmail = dto.adminEmail.toLowerCase().trim();
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      const slugTaken = await tx.society.findUnique({ where: { slug: dto.slug } });
-      if (slugTaken) throw AppException.conflict('SLUG_TAKEN', 'A society with this slug already exists');
-      const userTaken = await tx.user.findUnique({ where: { email: adminEmail } });
-      if (userTaken) {
-        throw AppException.conflict(
-          'EMAIL_IN_USE',
-          'This email already belongs to an account. Use a new address for the society administrator.',
+    const result = await runWithRlsBypass('PLATFORM_CREATE_SOCIETY', () =>
+      this.prisma.$transaction(async (tx) => {
+        const slugTaken = await tx.society.findUnique({ where: { slug: dto.slug } });
+        if (slugTaken) throw AppException.conflict('SLUG_TAKEN', 'A society with this slug already exists');
+        const userTaken = await tx.user.findUnique({ where: { email: adminEmail } });
+        if (userTaken) {
+          throw AppException.conflict(
+            'EMAIL_IN_USE',
+            'This email already belongs to an account. Use a new address for the society administrator.',
+          );
+        }
+        const created = await this.auth.createUserWithTemporaryPassword(
+          { name: dto.adminName, email: adminEmail },
+          tx,
         );
-      }
-      const created = await this.auth.createUserWithTemporaryPassword(
-        { name: dto.adminName, email: adminEmail },
-        tx,
-      );
-      const society = await tx.society.create({
-        data: {
-          name: dto.name.trim(),
-          slug: dto.slug,
-          timezone: dto.timezone || 'Asia/Kolkata',
-          memberships: {
-            create: {
-              userId: created.user.id,
-              role: MembershipRole.SOCIETY_ADMIN,
-              status: 'ACTIVE',
+        const society = await tx.society.create({
+          data: {
+            name: dto.name.trim(),
+            slug: dto.slug,
+            timezone: dto.timezone || 'Asia/Kolkata',
+            memberships: {
+              create: {
+                userId: created.user.id,
+                role: MembershipRole.SOCIETY_ADMIN,
+                status: 'ACTIVE',
+              },
             },
           },
-        },
-        select: { id: true, name: true, slug: true, timezone: true, createdAt: true },
-      });
-      await tx.auditLog.create({
-        data: {
-          societyId: society.id,
-          actorUserId: caller.sub,
-          actorRole: 'PLATFORM_ADMIN',
-          action: 'SOCIETY_CREATED',
-          entityType: 'Society',
-          entityId: society.id,
-          meta: { name: society.name, slug: society.slug, adminEmail },
-        },
-      });
-      return { society, admin: { id: created.user.id, name: created.user.name, email: adminEmail, temporaryPassword: created.temporaryPassword } };
-    });
+          select: { id: true, name: true, slug: true, timezone: true, createdAt: true },
+        });
+        await tx.auditLog.create({
+          data: {
+            societyId: society.id,
+            actorUserId: caller.sub,
+            actorRole: 'PLATFORM_ADMIN',
+            action: 'SOCIETY_CREATED',
+            entityType: 'Society',
+            entityId: society.id,
+            meta: { name: society.name, slug: society.slug, adminEmail },
+          },
+        });
+        return { society, admin: { id: created.user.id, name: created.user.name, email: adminEmail, temporaryPassword: created.temporaryPassword } };
+      }),
+    );
 
     return result;
   }
 
   async listMine(userId: string, isPlatformAdmin: boolean) {
-    const memberships = await this.prisma.societyMembership.findMany({
-      where: { userId, status: 'ACTIVE' },
-      include: {
-        society: {
+    return runWithRlsBypass('USER_LIST_SOCIETIES', async () => {
+      const memberships = await this.prisma.societyMembership.findMany({
+        where: { userId, status: 'ACTIVE' },
+        include: {
+          society: {
+            select: {
+              id: true,
+              name: true,
+              slug: true,
+              timezone: true,
+              settings: true,
+              createdAt: true,
+              _count: { select: { buildings: true, accessPoints: true, devices: true } },
+            },
+          },
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+      const result = memberships.map((membership) => ({
+        ...membership.society,
+        role: membership.role,
+        policy: visitorPolicy(membership.society.settings),
+      }));
+      if (isPlatformAdmin) {
+        const memberIds = new Set(result.map((society) => society.id));
+        const all = await this.prisma.society.findMany({
           select: {
             id: true,
             name: true,
             slug: true,
             timezone: true,
-            settings: true,
             createdAt: true,
             _count: { select: { buildings: true, accessPoints: true, devices: true } },
           },
-        },
-      },
-      orderBy: { createdAt: 'asc' },
-    });
-    const result = memberships.map((membership) => ({
-      ...membership.society,
-      role: membership.role,
-      policy: visitorPolicy(membership.society.settings),
-    }));
-    if (isPlatformAdmin) {
-      const memberIds = new Set(result.map((society) => society.id));
-      const all = await this.prisma.society.findMany({
-        select: {
-          id: true,
-          name: true,
-          slug: true,
-          timezone: true,
-          createdAt: true,
-          _count: { select: { buildings: true, accessPoints: true, devices: true } },
-        },
-        orderBy: { createdAt: 'asc' },
-      });
-      for (const society of all) {
-        if (memberIds.has(society.id)) continue;
-        result.push({
-          ...society,
-          settings: {},
-          _count: society._count,
-          role: 'PLATFORM_ADMIN' as never,
-          policy: visitorPolicy(null),
+          orderBy: { createdAt: 'asc' },
         });
+        for (const society of all) {
+          if (memberIds.has(society.id)) continue;
+          result.push({
+            ...society,
+            settings: {},
+            _count: society._count,
+            role: 'PLATFORM_ADMIN' as never,
+            policy: visitorPolicy(null),
+          });
+        }
       }
-    }
-    return result;
+      return result;
+    });
   }
 
   async getSociety(societyId: string) {

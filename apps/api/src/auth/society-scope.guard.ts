@@ -3,6 +3,7 @@ import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../common/prisma.service';
 import { AppException } from '../common/app.exception';
 import { paramStr } from '../common/params';
+import { setRequestSocietyId } from '../common/rls-context';
 import { AuthedRequest } from './jwt-auth.guard';
 import { ROLES_KEY } from './require-roles.decorator';
 
@@ -24,6 +25,7 @@ export class SocietyScopeGuard implements CanActivate {
     const societyId = paramStr(req.params.societyId);
     if (!societyId) throw AppException.forbidden('MISSING_SOCIETY_SCOPE', 'Society scope is required');
 
+    setRequestSocietyId(societyId);
     const membership = await this.prisma.societyMembership.findUnique({
       where: { societyId_userId: { societyId, userId: req.user.sub } },
     });

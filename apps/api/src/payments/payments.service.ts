@@ -4,6 +4,7 @@ import { PrismaService } from '../common/prisma.service';
 import { AuthzService } from '../common/authz.service';
 import { AuditService } from '../common/audit.service';
 import { AppException } from '../common/app.exception';
+import { runWithRlsBypass, runWithSociety } from '../common/rls-context';
 import { NotificationsService } from '../notifications/notifications.service';
 import { getEnv } from '../config';
 import { JwtUser } from '../auth/jwt-auth.guard';
@@ -86,6 +87,15 @@ export class PaymentsService {
   // =========================================================================
 
   async createRazorpayOrder(
+    user: JwtUser,
+    societyId: string,
+    invoiceId: string,
+    _dto?: CreateRazorpayOrderDto,
+  ) {
+    return runWithSociety(societyId, () => this.createRazorpayOrderScoped(user, societyId, invoiceId, _dto));
+  }
+
+  private async createRazorpayOrderScoped(
     user: JwtUser,
     societyId: string,
     invoiceId: string,
@@ -196,6 +206,15 @@ export class PaymentsService {
     invoiceId: string,
     dto: VerifyRazorpayPaymentDto,
   ) {
+    return runWithSociety(societyId, () => this.verifyRazorpayPaymentScoped(user, societyId, invoiceId, dto));
+  }
+
+  private async verifyRazorpayPaymentScoped(
+    user: JwtUser,
+    societyId: string,
+    invoiceId: string,
+    dto: VerifyRazorpayPaymentDto,
+  ) {
     const invoice = await this.prisma.maintenanceInvoice.findUnique({
       where: { id: invoiceId },
     });
@@ -292,50 +311,57 @@ export class PaymentsService {
       // Find invoice
       let invoice: any = null;
       if (invoiceId) {
-        invoice = await this.prisma.maintenanceInvoice.findUnique({ where: { id: invoiceId } });
+        invoice = await runWithRlsBypass('PAYMENT_WEBHOOK_RESOLVE_INVOICE', () =>
+          this.prisma.maintenanceInvoice.findUnique({ where: { id: invoiceId } }),
+        );
       } else if (orderId) {
-        invoice = await this.prisma.maintenanceInvoice.findFirst({ where: { gatewayOrderId: orderId } });
+        invoice = await runWithRlsBypass('PAYMENT_WEBHOOK_RESOLVE_INVOICE', () =>
+          this.prisma.maintenanceInvoice.findFirst({ where: { gatewayOrderId: orderId } }),
+        );
       }
 
       if (invoice) {
-        if (invoice.status === 'PAID') {
-          return { received: true, status: 'already_paid' };
-        }
-        if (invoice.status === 'CANCELLED') {
-          await this.flagUnsettledPayment(invoice, 'RAZORPAY', 'invoice_cancelled', { orderId, paymentId, amount });
-          return { received: true, status: 'ignored_cancelled' };
-        }
-        if (invoice.gatewayOrderId && orderId && invoice.gatewayOrderId !== orderId) {
-          await this.flagUnsettledPayment(invoice, 'RAZORPAY', 'order_mismatch', {
-            orderId,
-            paymentId,
-            amount,
-            invoiceOrderId: invoice.gatewayOrderId,
+        return runWithSociety(invoice.societyId, async () => {
+          if (invoice.status === 'PAID') {
+            return { received: true, status: 'already_paid' };
+          }
+          if (invoice.status === 'CANCELLED') {
+            await this.flagUnsettledPayment(invoice, 'RAZORPAY', 'invoice_cancelled', { orderId, paymentId, amount });
+            return { received: true, status: 'ignored_cancelled' };
+          }
+          if (invoice.gatewayOrderId && orderId && invoice.gatewayOrderId !== orderId) {
+            await this.flagUnsettledPayment(invoice, 'RAZORPAY', 'order_mismatch', {
+              orderId,
+              paymentId,
+              amount,
+              invoiceOrderId: invoice.gatewayOrderId,
+            });
+            return { received: true, status: 'order_mismatch' };
+          }
+          const expectedAmountInPaise = Math.round(invoice.amount * 100);
+          if (currency && currency !== 'inr') {
+            await this.flagUnsettledPayment(invoice, 'RAZORPAY', 'currency_mismatch', { orderId, paymentId, currency });
+            return { received: true, status: 'currency_mismatch' };
+          }
+          if (!this.isValidAmount(amount, expectedAmountInPaise)) {
+            await this.flagUnsettledPayment(invoice, 'RAZORPAY', 'amount_mismatch', {
+              orderId,
+              paymentId,
+              amount,
+              expected: expectedAmountInPaise,
+            });
+            return { received: true, status: 'amount_mismatch' };
+          }
+          await this.settleInvoice({
+            invoiceId: invoice.id,
+            societyId: invoice.societyId,
+            userId: userId || invoice.paidById,
+            paymentReference: paymentId,
+            gatewayPaymentId: paymentId,
+            gatewayOrderId: orderId,
+            gateway: 'RAZORPAY',
           });
-          return { received: true, status: 'order_mismatch' };
-        }
-        const expectedAmountInPaise = Math.round(invoice.amount * 100);
-        if (currency && currency !== 'inr') {
-          await this.flagUnsettledPayment(invoice, 'RAZORPAY', 'currency_mismatch', { orderId, paymentId, currency });
-          return { received: true, status: 'currency_mismatch' };
-        }
-        if (!this.isValidAmount(amount, expectedAmountInPaise)) {
-          await this.flagUnsettledPayment(invoice, 'RAZORPAY', 'amount_mismatch', {
-            orderId,
-            paymentId,
-            amount,
-            expected: expectedAmountInPaise,
-          });
-          return { received: true, status: 'amount_mismatch' };
-        }
-        await this.settleInvoice({
-          invoiceId: invoice.id,
-          societyId: invoice.societyId,
-          userId: userId || invoice.paidById,
-          paymentReference: paymentId,
-          gatewayPaymentId: paymentId,
-          gatewayOrderId: orderId,
-          gateway: 'RAZORPAY',
+          return { received: true };
         });
       }
     }
@@ -348,6 +374,15 @@ export class PaymentsService {
   // =========================================================================
 
   async createStripePaymentIntent(
+    user: JwtUser,
+    societyId: string,
+    invoiceId: string,
+    dto?: CreateStripePaymentDto,
+  ) {
+    return runWithSociety(societyId, () => this.createStripePaymentIntentScoped(user, societyId, invoiceId, dto));
+  }
+
+  private async createStripePaymentIntentScoped(
     user: JwtUser,
     societyId: string,
     invoiceId: string,
@@ -515,6 +550,15 @@ export class PaymentsService {
     invoiceId: string,
     dto: VerifyStripePaymentDto,
   ) {
+    return runWithSociety(societyId, () => this.verifyStripePaymentScoped(user, societyId, invoiceId, dto));
+  }
+
+  private async verifyStripePaymentScoped(
+    user: JwtUser,
+    societyId: string,
+    invoiceId: string,
+    dto: VerifyStripePaymentDto,
+  ) {
     const invoice = await this.prisma.maintenanceInvoice.findUnique({
       where: { id: invoiceId },
     });
@@ -648,48 +692,55 @@ export class PaymentsService {
 
       let invoice: any = null;
       if (invoiceId) {
-        invoice = await this.prisma.maintenanceInvoice.findUnique({ where: { id: invoiceId } });
+        invoice = await runWithRlsBypass('PAYMENT_WEBHOOK_RESOLVE_INVOICE', () =>
+          this.prisma.maintenanceInvoice.findUnique({ where: { id: invoiceId } }),
+        );
       } else if (paymentIntentId) {
-        invoice = await this.prisma.maintenanceInvoice.findFirst({ where: { gatewayOrderId: paymentIntentId } });
+        invoice = await runWithRlsBypass('PAYMENT_WEBHOOK_RESOLVE_INVOICE', () =>
+          this.prisma.maintenanceInvoice.findFirst({ where: { gatewayOrderId: paymentIntentId } }),
+        );
       }
 
       if (invoice) {
-        if (invoice.status === 'PAID') {
-          return { received: true, status: 'already_paid' };
-        }
-        if (invoice.status === 'CANCELLED') {
-          await this.flagUnsettledPayment(invoice, 'STRIPE', 'invoice_cancelled', { paymentIntentId, amount });
-          return { received: true, status: 'ignored_cancelled' };
-        }
-        if (invoice.gatewayOrderId && paymentIntentId && invoice.gatewayOrderId !== paymentIntentId) {
-          await this.flagUnsettledPayment(invoice, 'STRIPE', 'order_mismatch', {
-            paymentIntentId,
-            amount,
-            invoiceOrderId: invoice.gatewayOrderId,
+        return runWithSociety(invoice.societyId, async () => {
+          if (invoice.status === 'PAID') {
+            return { received: true, status: 'already_paid' };
+          }
+          if (invoice.status === 'CANCELLED') {
+            await this.flagUnsettledPayment(invoice, 'STRIPE', 'invoice_cancelled', { paymentIntentId, amount });
+            return { received: true, status: 'ignored_cancelled' };
+          }
+          if (invoice.gatewayOrderId && paymentIntentId && invoice.gatewayOrderId !== paymentIntentId) {
+            await this.flagUnsettledPayment(invoice, 'STRIPE', 'order_mismatch', {
+              paymentIntentId,
+              amount,
+              invoiceOrderId: invoice.gatewayOrderId,
+            });
+            return { received: true, status: 'order_mismatch' };
+          }
+          const expectedAmountInCents = Math.round(invoice.amount * 100);
+          if (currency && currency !== 'inr') {
+            await this.flagUnsettledPayment(invoice, 'STRIPE', 'currency_mismatch', { paymentIntentId, currency });
+            return { received: true, status: 'currency_mismatch' };
+          }
+          if (!this.isValidAmount(amount, expectedAmountInCents)) {
+            await this.flagUnsettledPayment(invoice, 'STRIPE', 'amount_mismatch', {
+              paymentIntentId,
+              amount,
+              expected: expectedAmountInCents,
+            });
+            return { received: true, status: 'amount_mismatch' };
+          }
+          await this.settleInvoice({
+            invoiceId: invoice.id,
+            societyId: invoice.societyId,
+            userId: userId || invoice.paidById,
+            paymentReference: paymentIntentId,
+            gatewayPaymentId: paymentIntentId,
+            gatewayOrderId: paymentIntentId,
+            gateway: 'STRIPE',
           });
-          return { received: true, status: 'order_mismatch' };
-        }
-        const expectedAmountInCents = Math.round(invoice.amount * 100);
-        if (currency && currency !== 'inr') {
-          await this.flagUnsettledPayment(invoice, 'STRIPE', 'currency_mismatch', { paymentIntentId, currency });
-          return { received: true, status: 'currency_mismatch' };
-        }
-        if (!this.isValidAmount(amount, expectedAmountInCents)) {
-          await this.flagUnsettledPayment(invoice, 'STRIPE', 'amount_mismatch', {
-            paymentIntentId,
-            amount,
-            expected: expectedAmountInCents,
-          });
-          return { received: true, status: 'amount_mismatch' };
-        }
-        await this.settleInvoice({
-          invoiceId: invoice.id,
-          societyId: invoice.societyId,
-          userId: userId || invoice.paidById,
-          paymentReference: paymentIntentId,
-          gatewayPaymentId: paymentIntentId,
-          gatewayOrderId: paymentIntentId,
-          gateway: 'STRIPE',
+          return { received: true };
         });
       }
     }

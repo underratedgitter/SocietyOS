@@ -9,6 +9,7 @@ import { PrismaService } from '../common/prisma.service';
 import { AuthzService } from '../common/authz.service';
 import { RateLimitService } from '../common/rate-limit.service';
 import { AppException } from '../common/app.exception';
+import { runWithRlsBypass, runWithSociety } from '../common/rls-context';
 import { AccessEngineService, VerifyContext } from './access-engine.service';
 import { BiometricsService } from '../devices/biometrics.service';
 
@@ -96,24 +97,28 @@ export class AccessController {
   @HttpCode(200)
   @ApiBearerAuth()
   async manualVerify(@Req() req: AuthedRequest, @Body() dto: ManualVerifyDto) {
-    const accessPoint = await this.prisma.accessPoint.findUnique({
-      where: { id: dto.accessPointId },
-      select: { id: true, societyId: true },
-    });
+    const accessPoint = await runWithRlsBypass('RESOLVE_ACCESS_POINT_TENANT', () =>
+      this.prisma.accessPoint.findUnique({
+        where: { id: dto.accessPointId },
+        select: { id: true, societyId: true },
+      }),
+    );
     if (!accessPoint) {
       throw AppException.forbidden('WRONG_ACCESS_POINT', 'Access point not found');
     }
-    await this.authz.society(req.user!.sub, accessPoint.societyId, ['SOCIETY_ADMIN', 'GUARD']);
-    const limit = await this.rateLimit.hit(`manual-verify:${req.user!.sub}`, 60, 60);
-    if (!limit.allowed) throw AppException.tooMany('Too many verification attempts. Try again shortly.');
-    return this.engine.verify({
-      societyId: accessPoint.societyId,
-      accessPointId: dto.accessPointId,
-      credentialType: dto.credentialType,
-      credential: dto.credential,
-      requestId: crypto.randomUUID(),
-      source: 'GUARD_CONSOLE',
-      actorUserId: req.user!.sub,
+    return runWithSociety(accessPoint.societyId, async () => {
+      await this.authz.society(req.user!.sub, accessPoint.societyId, ['SOCIETY_ADMIN', 'GUARD']);
+      const limit = await this.rateLimit.hit(`manual-verify:${req.user!.sub}`, 60, 60);
+      if (!limit.allowed) throw AppException.tooMany('Too many verification attempts. Try again shortly.');
+      return this.engine.verify({
+        societyId: accessPoint.societyId,
+        accessPointId: dto.accessPointId,
+        credentialType: dto.credentialType,
+        credential: dto.credential,
+        requestId: crypto.randomUUID(),
+        source: 'GUARD_CONSOLE',
+        actorUserId: req.user!.sub,
+      });
     });
   }
 
@@ -122,21 +127,25 @@ export class AccessController {
   @HttpCode(200)
   @ApiBearerAuth()
   async emergencyOverride(@Req() req: AuthedRequest, @Body() dto: EmergencyOverrideDto) {
-    const accessPoint = await this.prisma.accessPoint.findUnique({
-      where: { id: dto.accessPointId },
-      select: { id: true, societyId: true },
-    });
+    const accessPoint = await runWithRlsBypass('RESOLVE_ACCESS_POINT_TENANT', () =>
+      this.prisma.accessPoint.findUnique({
+        where: { id: dto.accessPointId },
+        select: { id: true, societyId: true },
+      }),
+    );
     if (!accessPoint) {
       throw AppException.forbidden('WRONG_ACCESS_POINT', 'Access point not found');
     }
-    const context = await this.authz.society(req.user!.sub, accessPoint.societyId, ['SOCIETY_ADMIN', 'GUARD']);
-    return this.biometrics.triggerEmergencyOverride(
-      accessPoint.societyId,
-      req.user!.sub,
-      context.role,
-      dto.accessPointId,
-      dto.reason,
-    );
+    return runWithSociety(accessPoint.societyId, async () => {
+      const context = await this.authz.society(req.user!.sub, accessPoint.societyId, ['SOCIETY_ADMIN', 'GUARD']);
+      return this.biometrics.triggerEmergencyOverride(
+        accessPoint.societyId,
+        req.user!.sub,
+        context.role,
+        dto.accessPointId,
+        dto.reason,
+      );
+    });
   }
 
   @Post('emergency-reset')
@@ -144,21 +153,25 @@ export class AccessController {
   @HttpCode(200)
   @ApiBearerAuth()
   async emergencyReset(@Req() req: AuthedRequest, @Body() dto: EmergencyOverrideDto) {
-    const accessPoint = await this.prisma.accessPoint.findUnique({
-      where: { id: dto.accessPointId },
-      select: { id: true, societyId: true },
-    });
+    const accessPoint = await runWithRlsBypass('RESOLVE_ACCESS_POINT_TENANT', () =>
+      this.prisma.accessPoint.findUnique({
+        where: { id: dto.accessPointId },
+        select: { id: true, societyId: true },
+      }),
+    );
     if (!accessPoint) {
       throw AppException.forbidden('WRONG_ACCESS_POINT', 'Access point not found');
     }
-    const context = await this.authz.society(req.user!.sub, accessPoint.societyId, ['SOCIETY_ADMIN', 'GUARD']);
-    return this.biometrics.resetEmergencyOverride(
-      accessPoint.societyId,
-      req.user!.sub,
-      context.role,
-      dto.accessPointId,
-      dto.reason,
-    );
+    return runWithSociety(accessPoint.societyId, async () => {
+      const context = await this.authz.society(req.user!.sub, accessPoint.societyId, ['SOCIETY_ADMIN', 'GUARD']);
+      return this.biometrics.resetEmergencyOverride(
+        accessPoint.societyId,
+        req.user!.sub,
+        context.role,
+        dto.accessPointId,
+        dto.reason,
+      );
+    });
   }
 }
 
