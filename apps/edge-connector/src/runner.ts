@@ -24,7 +24,7 @@ export async function runSources(sources: Source[], signal: AbortSignal, log: Lo
         delay = source.pollIntervalSec * 1000;
       } catch (error) {
         failures++;
-        delay = backoffDelayMs(failures, 1000, 60_000, opts.random);
+        delay = backoffDelayMs(failures, 1000, source.maxRetryMs ?? 60_000, opts.random);
         log.error('poll failed, backing off', {
           source: source.name,
           failures,

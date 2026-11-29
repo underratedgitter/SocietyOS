@@ -47,9 +47,6 @@ async function buildOfflineSources(config: AppConfig): Promise<Source[]> {
   const cfg = config.offline;
   if (!cfg) return [];
   const offlineLog = createLogger('offline-controller');
-  if (cfg.maxCacheAgeMs > 72 * 3_600_000) {
-    offlineLog.warn('offline cache can admit stale credentials for more than 72 hours');
-  }
   const cache = new SnapshotStore(path.join(config.stateDir, 'offline.snapshot'), cfg.deviceToken, cfg.deviceId);
   let journal: OfflineJournal | null = null;
   try {
@@ -68,11 +65,11 @@ async function buildOfflineSources(config: AppConfig): Promise<Source[]> {
   }
   return [
     {
-      name: 'offline-cloud', pollIntervalSec: Math.min(5, cfg.outageMs / 2000),
+      name: 'offline-cloud', pollIntervalSec: Math.min(5, cfg.outageMs / 2000), maxRetryMs: 5_000,
       tick: () => offline.poll(), close: async () => {},
     },
     {
-      name: 'offline-egress', pollIntervalSec: 1,
+      name: 'offline-egress', pollIntervalSec: 1, maxRetryMs: 2_000,
       tick: () => offline.restoreEgress(), close: async () => {
         try { await closeInput(); } finally { journal?.close(); }
       },

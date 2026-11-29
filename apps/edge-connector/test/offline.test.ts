@@ -10,6 +10,7 @@ import { parseOfflineConfig, type OfflineConfig } from '../src/offline/config';
 import { OfflineJournal } from '../src/offline/journal';
 import { SnapshotStore, type Snapshot } from '../src/offline/snapshot';
 import { createLogger } from '../src/log';
+import { runSources } from '../src/runner';
 
 const time = Date.parse('2026-11-29T12:00Z');
 const entry = 'a0000000-0000-4000-8000-000000000001';
@@ -218,4 +219,72 @@ test('config defaults to 30 seconds, 24 hours and the policy for each point dire
   assert.deepEqual(cfg.points.map(({ mode }) => mode), ['FAIL_SECURE', 'FAIL_SAFE']);
   assert.throws(() => parseOfflineConfig({ ...raw, outageSeconds: 0 }, env), /outageSeconds/);
   assert.throws(() => parseOfflineConfig({ ...raw, maxCacheAgeHours: -1 }, env), /maxCacheAgeHours/);
+});
+
+test('warns when maxCacheAgeHours exceeds 72 hours', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'edge-warn-'));
+  const journal = new OfflineJournal(join(dir, 'journal.sqlite'), deviceId);
+  t.after(() => { journal.close(); rmSync(dir, { recursive: true, force: true }); });
+  const warnings: string[] = [];
+  const cloud: OfflineCloud = {
+    snapshot: async () => snapshot,
+    replay: async () => ({ syncedCount: 0, duplicateCount: 0, rejectedSequences: [] }),
+    health: async () => {},
+  };
+  new OfflineController(
+    { ...config, maxCacheAgeMs: 73 * 3_600_000 },
+    cloud,
+    new SnapshotStore(join(dir, 'cache'), config.deviceToken, deviceId),
+    journal,
+    async () => {},
+    { info() {}, warn(msg) { warnings.push(msg); }, error() {} },
+  );
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0]!, /72 hours/);
+});
+
+test('offline sync caps outage backoff and recovers promptly after a lost replay response', async (t) => {
+  const f = fixture(t);
+  await f.controller.poll();
+  f.reachable(false);
+  f.loseResponse(true);
+
+  const abort = new AbortController();
+  const delays: number[] = [];
+  let offlineDecisionSent = false;
+  let step = 0;
+
+  await runSources([{
+    name: 'offline-cloud',
+    pollIntervalSec: 2.5,
+    maxRetryMs: 5_000,
+    tick: () => f.controller.poll(),
+    close: async () => {},
+  }], abort.signal, { info() {}, warn() {}, error() {} }, {
+    random: () => 1,
+    sleepFn: async (ms) => {
+      delays.push(ms);
+      t.mock.timers.tick(ms);
+      step++;
+      // After 8 failed ticks (outage > 30s), record an offline admission and restore connectivity.
+      if (step === 8 && !offlineDecisionSent) {
+        offlineDecisionSent = true;
+        assert.equal(f.controller.state, 'OFFLINE');
+        assert.equal((await f.controller.verify(entry, 'PIN', hash('123456'))).decision, 'AUTHORIZED');
+        f.reachable(true);
+      } else if (step === 9) {
+        // Tick 9 pulled snapshot and had its replay accepted, but response was lost; next retry succeeds.
+        f.loseResponse(false);
+      } else if (step === 10) {
+        abort.abort();
+      }
+    },
+  });
+
+  // Backoff during prolonged outage and after the lost replay response never exceeds 5_000 ms, then resets on recovery.
+  assert.deepEqual(delays, [1000, 2000, 4000, 5000, 5000, 5000, 5000, 5000, 5000, 2500]);
+  assert.equal(f.controller.state, 'ONLINE');
+  assert.deepEqual(f.journal.pending(), []);
+  assert.equal(f.applied.size, 1);
+  assert.match(JSON.stringify(f.health.at(-1)), /lastOutageMs/);
 });

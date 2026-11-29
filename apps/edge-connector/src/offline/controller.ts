@@ -46,6 +46,9 @@ export class OfflineController {
     this.points = new Map(config.points.map((point) => [point.id, point]));
     this.exits = config.points.filter((point) => point.direction === 'EXIT');
     this.startedAt = elapsed();
+    if (config.maxCacheAgeMs > 72 * 3_600_000) {
+      log.warn('offline cache can admit stale credentials for more than 72 hours');
+    }
     this.held = this.heldDurably = journal?.emergencyHeld() ?? true;
     this.auditError = !journal;
     try { this.snapshot = cache.load(); } catch { log.warn('offline snapshot failed integrity validation'); }
