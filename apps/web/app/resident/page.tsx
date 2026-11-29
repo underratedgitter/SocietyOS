@@ -5,6 +5,8 @@ import { QRCodeSVG } from 'qrcode.react';
 import {
   Ban,
   Bell,
+  BarChart3,
+  Wallet,
   Calendar,
   CalendarPlus,
   Check,
@@ -48,12 +50,17 @@ import {
 } from '@/components/community-tabs';
 import { RelativesManagementView } from '@/features/relatives-management';
 
+import { Polls } from '@/components/polls';
+import { Expenses } from '@/components/expenses';
+
 const NAV: NavItem[] = [
   { id: 'visitors', label: 'Visitors', icon: Ticket },
   { id: 'relatives', label: 'Relatives & Family', icon: Users },
   { id: 'announcements', label: 'Notice board', icon: Bell },
   { id: 'tickets', label: 'Maintenance', icon: Wrench },
   { id: 'amenities', label: 'Amenities', icon: Calendar },
+  { id: 'polls', label: 'Polls', icon: BarChart3 },
+  { id: 'expenses', label: 'Expenses', icon: Wallet },
   { id: 'billing', label: 'Dues & Bills', icon: CreditCard },
   { id: 'home', label: 'My home', icon: Home },
 ];
@@ -242,7 +249,7 @@ function ResidentWorkspace() {
                         ? 'Amenities'
                         : tab === 'billing'
                           ? 'Dues & Invoices'
-                          : 'My home'}
+                          : NAV.find((item) => item.id === tab)?.label}
             </h1>
             <p className="page-sub">
               {tab === 'visitors'
@@ -257,7 +264,11 @@ function ResidentWorkspace() {
                         ? 'Reserve clubhouses, tennis courts, and recreational amenities.'
                         : tab === 'billing'
                           ? 'View society maintenance charges, past receipts, and settle outstanding balances.'
-                          : 'Your household, hosted flats and the gates a visitor pass can open.'}
+                          : tab === 'polls'
+                            ? 'Vote in polls for your flat and view published results.'
+                            : tab === 'expenses'
+                              ? 'View monthly maintenance income and society expenses.'
+                              : 'Your household, hosted flats and the gates a visitor pass can open.'}
             </p>
           </div>
           <div className="head-actions">
@@ -329,6 +340,10 @@ function ResidentWorkspace() {
           <ResidentAmenities societyId={societyId} flatId={flatId} />
         ) : tab === 'billing' ? (
           <ResidentInvoicesView societyId={societyId} />
+        ) : tab === 'polls' && flat ? (
+          <Polls key={flatId} societyId={societyId} flatId={flatId} />
+        ) : tab === 'expenses' && society ? (
+          <Expenses key={societyId} societyId={societyId} timezone={society.timezone} />
         ) : (
           <>
             <div className="stat-rail">
