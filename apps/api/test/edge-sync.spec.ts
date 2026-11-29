@@ -33,6 +33,7 @@ describe('Device Edge Synchronization & Bounded Offline Policy Suite (Stage 5)',
       accessPoint: {
         findMany: jest.fn(),
       },
+      securityAlert: { create: jest.fn().mockResolvedValue({}) },
       accessEvent: {
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'evt-1', ...data })),
       },
@@ -71,7 +72,7 @@ describe('Device Edge Synchronization & Bounded Offline Policy Suite (Stage 5)',
     it('returns active resident biometric templates and approved passes for assigned gates', async () => {
       mockPrisma.device.findUnique.mockResolvedValue({
         id: DEVICE_ID,
-        accessPoints: [{ accessPointId: AP_GATE_1 }],
+        accessPoints: [{ accessPointId: AP_GATE_1, accessPoint: { id: AP_GATE_1, type: 'DOOR_LOCK' } }],
       });
 
       const now = Date.now();
@@ -84,6 +85,7 @@ describe('Device Edge Synchronization & Bounded Offline Policy Suite (Stage 5)',
           validUntil: new Date(now + 86400_000),
           visitor: { name: 'Arjun Mehta' },
           flat: { flatNumber: '101', building: { name: 'Tower A' } },
+          accessPoints: [{ accessPointId: AP_GATE_1 }],
           credentials: [
             { credentialHash: 'hash-pin-123456', type: 'PIN' },
           ],
@@ -109,6 +111,7 @@ describe('Device Edge Synchronization & Bounded Offline Policy Suite (Stage 5)',
       expect(res.societyId).toBe(SOCIETY_ID);
       expect(res.deviceId).toBe(DEVICE_ID);
       expect(res.assignedAccessPoints).toEqual([AP_GATE_1]);
+      expect(res.accessPoints).toEqual([{ id: AP_GATE_1, type: 'DOOR_LOCK' }]);
       expect(res.policy.offlineValidityWindowHours).toBe(24);
       expect(res.policy.maxOfflineEvents).toBe(500);
 
@@ -117,11 +120,13 @@ describe('Device Edge Synchronization & Bounded Offline Policy Suite (Stage 5)',
       expect(resBiometric).toBeDefined();
       expect(resBiometric!.credentialHash).toBe('real_enrolled_template_hash_1');
       expect(resBiometric!.visitorName).toContain('Rohan Sharma (Resident)');
+      expect(resBiometric).toMatchObject({ residentId: 'res-user-1' });
       expect(resBiometric!.flatNumber).toBe('Tower B · 202');
 
       const visitorCred = res.credentials.find((c: any) => c.kind === 'PIN');
       expect(visitorCred).toBeDefined();
       expect(visitorCred!.credentialHash).toBe('hash-pin-123456');
+      expect(visitorCred).toMatchObject({ accessPointIds: [AP_GATE_1] });
       expect(visitorCred!.visitorName).toBe('Arjun Mehta');
       expect(visitorCred!.flatNumber).toBe('Tower A · 101');
     });
@@ -345,6 +350,35 @@ describe('Device Edge Synchronization & Bounded Offline Policy Suite (Stage 5)',
       });
     });
 
+    it('reports rejected sequences and records local use-limit denials once', async () => {
+      mockPrisma.accessPoint.findMany.mockResolvedValue([{ id: AP_GATE_1 }]);
+      const event = {
+        sequence: 42, accessPointId: AP_GATE_1, credentialType: 'PIN', decision: 'DENIED' as const,
+        reasonCode: 'OFFLINE_USE_LIMIT', timestamp: new Date().toISOString(),
+      };
+      const res = await controller.syncOffline(mockDeviceReq, {
+        events: [event, event, { ...event, sequence: 43, accessPointId: FOREIGN_AP }],
+      });
+      expect(res).toMatchObject({ syncedCount: 1, duplicateCount: 1, rejectedSequences: [43] });
+      expect(mockPrisma.securityAlert.create).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.securityAlert.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ type: 'OFFLINE_PASS_USE_CONFLICT' }) }),
+      );
+    });
+
+    it('acknowledges a known sequence after its access-point assignment is removed', async () => {
+      mockPrisma.accessPoint.findMany.mockResolvedValue([]);
+      mockPrisma.deviceEvent.findMany.mockResolvedValue([{ sequence: 42 }]);
+      const res = await controller.syncOffline(mockDeviceReq, {
+        events: [{
+          sequence: 42, accessPointId: AP_GATE_1, credentialType: 'PIN', decision: 'AUTHORIZED',
+          reasonCode: 'OFFLINE_VISITOR', timestamp: new Date().toISOString(),
+        }],
+      });
+      expect(res).toMatchObject({ syncedCount: 0, duplicateCount: 1, rejectedSequences: [] });
+      expect(mockPrisma.accessEvent.create).not.toHaveBeenCalled();
+    });
+
     it('rejects batches exceeding 500 events to protect database resources', async () => {
       const hugeBatch = new Array(501).fill({
         sequence: 1,
@@ -529,6 +563,22 @@ describe('Device Edge Synchronization & Bounded Offline Policy Suite (Stage 5)',
         where: { id: PASS_UUID, status: 'ACTIVE', usedCount: { gte: 3 } },
         data: { status: 'EXHAUSTED' },
       });
+    });
+
+    it('counts a previously valid admission after the maintenance job expires the pass', async () => {
+      const id = 'e0000000-0000-4000-a000-000000000005';
+      const timestamp = new Date(Date.now() - 60_000).toISOString();
+      mockPrisma.accessPoint.findMany.mockResolvedValue([{ id: AP_GATE_1 }]);
+      mockPrisma.visitorPass.findUnique.mockResolvedValue({ id, societyId: SOCIETY_ID, status: 'EXPIRED', usedCount: 0, maxUses: 1 });
+      mockPrisma.visitorPass.updateMany.mockResolvedValue({ count: 1 });
+      await controller.syncOffline(mockDeviceReq, { events: [{
+        sequence: 105, accessPointId: AP_GATE_1, credentialType: 'PIN', decision: 'AUTHORIZED',
+        reasonCode: 'OFFLINE_VISITOR', timestamp, passId: id,
+      }] });
+      expect(mockPrisma.visitorPass.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ status: 'EXPIRED', validUntil: { gte: new Date(timestamp) }, revokedAt: null }),
+      }));
+      expect(mockPrisma.securityAlert.create).not.toHaveBeenCalled();
     });
 
     it.each(['revoked', 'expired', 'exhausted'])('does not consume a %s offline pass', async (condition) => {

@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import * as readline from 'readline';
 import mqtt from 'mqtt';
+import { localEdgeFromEnv } from './local-edge';
 
 type GateState = 'CLOSED' | 'OPENING' | 'OPEN' | 'CLOSING' | 'STOPPED' | 'FAULT' | 'UNKNOWN';
 type CommandType = 'OPEN' | 'CLOSE' | 'STOP';
@@ -84,6 +85,8 @@ let operation: Promise<void> = Promise.resolve();
 function log(message: string): void {
   console.log(`[sim ${new Date().toISOString().slice(11, 19)}] ${message}`);
 }
+
+const localEdge = localEdgeFromEnv(process.env, log);
 
 function signingString(command: Omit<SignedCommand, 'signature'>): string {
   return [
@@ -188,6 +191,10 @@ function wait(ms: number): Promise<void> {
 }
 
 async function moveGate(command: SignedCommand): Promise<void> {
+  if (localEdge?.isHeld(command.accessPointId) && command.type !== 'OPEN') {
+    sendAck(command, 'FAILED');
+    return;
+  }
   if (sensorFault) {
     log(`refused command ${command.commandId.slice(0, 8)}: controller is in FAULT state`);
     sendAck(command, 'FAILED');
@@ -237,6 +244,11 @@ async function moveGate(command: SignedCommand): Promise<void> {
       });
       log('boom barrier closing');
       await wait(env.motionMs);
+    }
+    if (localEdge?.isHeld(command.accessPointId)) {
+      gateState = 'OPEN';
+      sendAck(command, 'FAILED');
+      return;
     }
     if (obstructionActive) {
       log('barrier reached obstruction during travel; stopping and reverting to OPEN');
@@ -665,6 +677,26 @@ async function syncOfflineQueue(): Promise<void> {
 }
 
 async function verifyCredential(kind: 'PIN' | 'QR' | 'BIOMETRIC', credential: string): Promise<void> {
+  if (localEdge) {
+    const accessPointId = env.gateId ?? selectGate()?.id;
+    if (!accessPointId) {
+      log('set ACCESS_POINT_ID for local credential input');
+      return;
+    }
+    try {
+      const response = await localEdge.signal('verify', {
+        accessPointId, kind, credentialHash: kind === 'BIOMETRIC' ? credential : hashCredential(credential),
+      });
+      const result = await response.json() as VerifyResponse;
+      if (result.reasonCode !== 'USE_CLOUD') {
+        log(`[LOCAL EDGE] ${result.decision} · ${result.reasonCode}`);
+        return;
+      }
+    } catch (error) {
+      log(`local verification failed: ${String(error)}`);
+      return;
+    }
+  }
   if (isOffline) {
     verifyOffline(kind, credential);
     return;
@@ -700,15 +732,15 @@ async function verifyCredential(kind: 'PIN' | 'QR' | 'BIOMETRIC', credential: st
       }`,
     );
   } catch (error) {
-    log(`cloud verification unreachable (${String(error)}). Falling back to bounded offline policy.`);
-    verifyOffline(kind, credential);
+    log(`cloud verification unreachable (${String(error)})`);
+    if (!localEdge) verifyOffline(kind, credential);
   }
 }
 
 function startConsole(): void {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   const prompt = () => rl.setPrompt('sim> ');
-  console.log('\nCommands: pin <code> | qr <token> | bio <token> | sync | offline | online | emergency | obstruct [on|off] | fault [on|off] | cache | queue | hp | state | help | quit\n');
+  console.log('\nCommands: pin <code> | qr <token> | bio <token> | sync | offline | online | emergency | reset | egress [point-id] | obstruct [on|off] | fault [on|off] | cache | queue | hp | state | help | quit\n');
   prompt();
   rl.prompt();
 
@@ -730,16 +762,33 @@ function startConsole(): void {
         else void verifyCredential('BIOMETRIC', argument);
         break;
       case 'offline':
+        if (localEdge) { log('disconnect the connector cloud link to exercise offline mode'); break; }
         isOffline = true;
         log('[SIMULATOR] Disconnected from cloud. Operating in Bounded Offline Mode.');
         break;
       case 'online':
+        if (localEdge) { log('restore the connector cloud link to reconcile events'); break; }
         isOffline = false;
         log('[SIMULATOR] Connected to cloud. Draining offline event queue.');
         void syncOfflineQueue();
         break;
+      case 'reset':
+        if (localEdge) void localEdge.signal('reset').catch((error) => log(String(error)));
+        else log('reset is available in local edge mode');
+        break;
       case 'emergency':
       case 'egress': {
+        if (localEdge) {
+          const accessPointId = argument || env.gateId || selectGate()?.id;
+          if (command === 'egress' && !accessPointId) { log('supply an exit access point ID'); break; }
+          const request = command === 'egress'
+            ? localEdge.signal('verify', { accessPointId })
+            : localEdge.signal('emergency');
+          void request.then(async (res) => {
+            log(res.status === 204 ? '[LOCAL EDGE] emergency hold asserted' : `[LOCAL EDGE] ${await res.text()}`);
+          }).catch((error) => log(String(error)));
+          break;
+        }
         const gate = selectGate();
         if (!gate) {
           log('no gate assigned');
@@ -775,10 +824,12 @@ function startConsole(): void {
         log(`[HARDWARE] Sensor/motor fault status: ${sensorFault ? 'FAULT TRIGGERED' : 'RESOLVED/NORMAL'}`);
         break;
       case 'cache':
+        if (localEdge) { log('the connector manages offline state'); break; }
         log(`Local Edge Cache: ${credentialCache.size} templates/passes stored`);
         credentialCache.forEach((val, key) => log(`  - [${val.kind}] ${key}: ${val.visitorName} (uses: ${val.usedCount}/${val.maxUses})`));
         break;
       case 'queue':
+        if (localEdge) { log('the connector manages offline state'); break; }
         log(`Offline Queue Depth: ${offlineQueue.length} events waiting`);
         offlineQueue.forEach((ev) => log(`  - Seq #${ev.sequence}: ${ev.decision} (${ev.reasonCode}) at ${ev.timestamp}`));
         break;
@@ -787,15 +838,17 @@ function startConsole(): void {
         log('heartbeat sent');
         break;
       case 'state':
+        if (localEdge) { log(`[LOCAL ACTUATOR] ${localEdge.status()}`); break; }
         log(`gate state ${gateState}; network: ${isOffline ? 'OFFLINE' : 'ONLINE'}; obstruction: ${obstructionActive ? 'ACTIVE' : 'CLEAR'}; fault: ${sensorFault ? 'YES' : 'NO'}; ${identity?.accessPoints.length ?? 0} gates assigned`);
         break;
       case 'sync':
+        if (localEdge) { log('the connector manages offline state'); break; }
         log('[SIMULATOR] Pulling latest edge credentials and syncing offline event queue...');
         void pullEdgeCache();
         void syncOfflineQueue();
         break;
       case 'help':
-        console.log('Commands: pin <code> | qr <token> | bio <token> | sync | offline | online | emergency | obstruct [on|off] | fault [on|off] | cache | queue | hp | state | help | quit');
+        console.log('Commands: pin <code> | qr <token> | bio <token> | sync | offline | online | emergency | reset | egress [point-id] | obstruct [on|off] | fault [on|off] | cache | queue | hp | state | help | quit');
         break;
       case 'quit':
       case 'exit':
@@ -818,6 +871,18 @@ function startConsole(): void {
 
 async function main(): Promise<void> {
   log(`starting virtual controller against ${env.apiUrl}`);
+  if (localEdge) {
+    await localEdge.listen();
+    startConsole();
+    try {
+      identity = await loadIdentity();
+      connectMqtt();
+      startHeartbeat();
+    } catch {
+      log('cloud identity unavailable; local edge simulator is ready');
+    }
+    return;
+  }
   populateInitialCache();
   identity = await loadIdentity();
   await pullEdgeCache();

@@ -34,7 +34,7 @@ function parseBody(text: string): unknown {
 }
 
 /** Global fetch with a hard timeout; used for the cloud API (public CA certificates). */
-export function createFetchClient(timeoutMs: number): HttpClient {
+export function createFetchClient(timeoutMs: number, redirect: 'follow' | 'error' = 'follow'): HttpClient {
   return {
     async request(req) {
       const res = await fetch(req.url, {
@@ -42,13 +42,31 @@ export function createFetchClient(timeoutMs: number): HttpClient {
         headers: { 'content-type': 'application/json', ...req.headers },
         ...(req.body !== undefined ? { body: JSON.stringify(req.body) } : {}),
         signal: AbortSignal.timeout(timeoutMs),
+        redirect,
       });
-      const text = await res.text();
+      const reader = res.body?.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      if (reader) {
+        try {
+          for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+            size += chunk.value.byteLength;
+            if (size > MAX_BODY_BYTES) {
+              await reader.cancel();
+              throw new CloudError('response too large');
+            }
+            chunks.push(chunk.value);
+          }
+        } finally {
+          reader.releaseLock();
+        }
+      }
+      const text = Buffer.concat(chunks, size).toString('utf8');
       const headers: Record<string, string | undefined> = {};
       res.headers.forEach((v, k) => {
         headers[k.toLowerCase()] = v;
       });
-      return { status: res.status, headers, json: parseBody(text.slice(0, MAX_BODY_BYTES)) };
+      return { status: res.status, headers, json: parseBody(text) };
     },
   };
 }

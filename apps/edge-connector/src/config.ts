@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { OfflineConfig, parseOfflineConfig } from './offline/config';
 import { Dialect, assertCursorOrderBy, assertReadOnlySelect } from './sql-guard';
 import { isValidTimeZone, toIsoWithOffset } from './time';
 import { ConfigError, MAX_EVENTS_PER_CALL, VERIFY_METHODS, VerifyMethod } from './types';
@@ -53,6 +54,7 @@ export interface BioStar2SourceConfig {
 export type SourceConfig = SqlSourceConfig | BioStar2SourceConfig;
 
 export interface AppConfig {
+  offline?: OfflineConfig;
   cloud: { baseUrl: string; requestTimeoutMs: number };
   stateDir: string;
   sources: SourceConfig[];
@@ -286,12 +288,14 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv): AppConfig {
   const requestTimeoutMs = cloud ? int(c, cloud, 'requestTimeoutSec', 'cloud', 15, 1, 120) * 1000 : 15_000;
   const stateDir = typeof raw.stateDir === 'string' && raw.stateDir.trim() ? raw.stateDir.trim() : './state';
 
+  const offline = raw.offline === undefined ? undefined : parseOfflineConfig(raw.offline, env);
+  const sourceConfig = raw.sources ?? (offline ? [] : undefined);
   const sources: SourceConfig[] = [];
-  if (!Array.isArray(raw.sources) || raw.sources.length === 0) {
+  if (!Array.isArray(sourceConfig) || (!offline && sourceConfig.length === 0)) {
     c.add('sources', 'must be a non-empty array');
   } else {
     const names = new Set<string>();
-    raw.sources.forEach((s: unknown, i: number) => {
+    sourceConfig.forEach((s: unknown, i: number) => {
       const path = `sources[${i}]`;
       if (!isObj(s)) return c.add(path, 'must be an object');
       const name = str(c, s, 'name', path);
@@ -310,7 +314,7 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv): AppConfig {
   if (c.errors.length > 0) {
     throw new ConfigError(`Invalid configuration:\n  - ${c.errors.join('\n  - ')}`);
   }
-  return { cloud: { baseUrl: baseUrl!.replace(/\/+$/, ''), requestTimeoutMs }, stateDir, sources };
+  return { cloud: { baseUrl: baseUrl!.replace(/\/+$/, ''), requestTimeoutMs }, stateDir, sources, ...(offline ? { offline } : {}) };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): AppConfig {

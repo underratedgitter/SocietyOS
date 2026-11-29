@@ -21,6 +21,7 @@ const DEVICE_EVENT_TYPES = [
 export class QueuedOfflineEventDto {
   @IsInt()
   @Min(1)
+  @Max(2_147_483_647)
   sequence!: number;
 
   @IsUUID()
@@ -226,6 +227,7 @@ export class DeviceApiController {
 
     let syncedCount = 0;
     let duplicateCount = 0;
+    const rejectedSequences: number[] = [];
     const now = new Date();
     const seenSequencesInBatch = new Set<number>();
 
@@ -244,11 +246,19 @@ export class DeviceApiController {
       const dbSeqSet = new Set(existingInDb.map((e) => e.sequence));
 
       for (const ev of dto.events) {
-        if (!validApSet.has(ev.accessPointId)) continue;
+        // A committed sequence remains acknowledged even after its access point is unassigned.
+        if (dbSeqSet.has(ev.sequence)) {
+          duplicateCount++;
+          continue;
+        }
+        if (!validApSet.has(ev.accessPointId)) {
+          rejectedSequences.push(ev.sequence);
+          continue;
+        }
 
         // Replay / duplicate prevention by sequence within batch and database
         if (ev.sequence != null) {
-          if (seenSequencesInBatch.has(ev.sequence) || dbSeqSet.has(ev.sequence)) {
+          if (seenSequencesInBatch.has(ev.sequence)) {
             duplicateCount++;
             continue;
           }
@@ -362,24 +372,37 @@ export class DeviceApiController {
           },
         });
 
+        let passUseConflict = ev.reasonCode === 'OFFLINE_USE_LIMIT' && ev.decision === 'DENIED';
         if (ev.decision === 'AUTHORIZED' && ownedPass) {
           // Guard at the atomic write: parallel online/offline redemptions cannot
           // consume revoked, invalid or exhausted passes.
           const counted = await tx.visitorPass.updateMany({
             where: {
-              id: ownedPass.id, societyId, status: 'ACTIVE',
+              id: ownedPass.id, societyId, status: ownedPass.status === 'EXPIRED' ? 'EXPIRED' : 'ACTIVE', revokedAt: null,
               usedCount: { lt: ownedPass.maxUses },
               validFrom: { lte: validTime }, validUntil: { gte: validTime },
               accessPoints: { some: { accessPointId: ev.accessPointId } },
             },
             data: { usedCount: { increment: 1 } },
           });
-          if (counted.count === 1) {
+          passUseConflict = counted.count === 0;
+          if (!passUseConflict) {
             await tx.visitorPass.updateMany({
               where: { id: ownedPass.id, status: 'ACTIVE', usedCount: { gte: ownedPass.maxUses } },
               data: { status: 'EXHAUSTED' },
             });
           }
+        }
+
+        if (passUseConflict) {
+          await tx.securityAlert.create({
+            data: {
+              societyId,
+              type: 'OFFLINE_PASS_USE_CONFLICT',
+              severity: 'WARNING',
+              detail: { deviceId, sequence: ev.sequence, accessPointId: ev.accessPointId, passId: validPassId ?? null },
+            },
+          });
         }
 
         syncedCount++;
@@ -391,7 +414,7 @@ export class DeviceApiController {
       });
     });
 
-    return { ok: true, syncedCount, duplicateCount, serverTime: now.toISOString() };
+    return { ok: true, syncedCount, duplicateCount, rejectedSequences, serverTime: now.toISOString() };
   }
 
   @Get('edge-sync')
@@ -399,14 +422,23 @@ export class DeviceApiController {
     const deviceId = req.device!.id;
     const societyId = req.device!.societyId;
 
+    const maxAccessPoints = 128;
+    const maxCredentials = 10_000;
     const device = await this.prisma.device.findUnique({
       where: { id: deviceId },
-      include: {
-        accessPoints: { select: { accessPointId: true } },
+      select: {
+        accessPoints: {
+          select: { accessPointId: true, accessPoint: { select: { id: true, type: true } } },
+          take: maxAccessPoints + 1,
+        },
       },
     });
 
     const apIds = device?.accessPoints.map((ap) => ap.accessPointId) ?? [];
+    if (apIds.length > maxAccessPoints) {
+      throw AppException.unprocessable('EDGE_SNAPSHOT_TOO_LARGE', 'Too many assigned access points');
+    }
+    const apSet = new Set(apIds);
     const now = new Date();
     const boundedFuture = new Date(now.getTime() + 24 * 3600 * 1000);
 
@@ -422,18 +454,24 @@ export class DeviceApiController {
           { accessPoints: { some: { accessPointId: { in: apIds } } } },
         ],
       },
+      take: maxCredentials + 1,
       include: {
+        accessPoints: { where: { accessPointId: { in: apIds } }, select: { accessPointId: true } },
         visitor: { select: { name: true } },
         flat: { select: { flatNumber: true, building: { select: { name: true } } } },
         credentials: { select: { credentialHash: true, type: true } },
       },
     });
 
+    if (passes.length > maxCredentials) {
+      throw AppException.unprocessable('EDGE_SNAPSHOT_TOO_LARGE', 'Too many visitor passes');
+    }
     const credentialsList = passes
       .filter((p) => p.usedCount < p.maxUses)
       .flatMap((p) =>
         p.credentials.map((c) => ({
           passId: p.id,
+          accessPointIds: (p.accessPoints ?? []).map(({ accessPointId }) => accessPointId).filter((id) => apSet.has(id)),
           credentialHash: c.credentialHash,
           kind: c.type,
           visitorName: p.visitor.name,
@@ -446,6 +484,7 @@ export class DeviceApiController {
       );
 
     const biometricTemplates = await this.prisma.biometricTemplate.findMany({
+      take: maxCredentials + 1,
       where: {
         societyId,
         consentGivenAt: { lte: now },
@@ -478,6 +517,9 @@ export class DeviceApiController {
       },
     });
 
+    if (biometricTemplates.length + credentialsList.length > maxCredentials) {
+      throw AppException.unprocessable('EDGE_SNAPSHOT_TOO_LARGE', 'Too many credentials');
+    }
     const residentCredentials = biometricTemplates.map((t) => {
       const primaryFlat = t.user.flatMemberships[0]?.flat;
       const flatNumber = primaryFlat
@@ -485,6 +527,7 @@ export class DeviceApiController {
         : '';
       return {
         credentialHash: t.templateHash,
+        residentId: t.user.id,
         kind: 'BIOMETRIC' as const,
         visitorName: `${t.user.name} (Resident)`,
         flatNumber,
@@ -553,6 +596,7 @@ export class DeviceApiController {
       societyId,
       deviceId,
       assignedAccessPoints: apIds,
+      accessPoints: device?.accessPoints.map(({ accessPoint }) => accessPoint) ?? [],
       policy: {
         offlineValidityWindowHours: 24,
         maxOfflineEvents: 500,
