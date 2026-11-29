@@ -6,6 +6,7 @@ import Link from 'next/link';
 import { ArrowRight, KeyRound, ShieldCheck } from 'lucide-react';
 import { useSession, homeFor } from '@/components/session-provider';
 import { Notice, errorMessage } from '@/components/ui';
+import { beginOidc, loadOidcConfig } from '@/lib/oidc';
 import { MfaStep, type MfaChallenge } from './mfa-step';
 
 const DEMO_ACCOUNTS = [
@@ -29,6 +30,24 @@ export default function LoginPage() {
       router.replace(session.user.mustChangePassword ? '/change-password' : homeFor(session));
     }
   }, [loading, session, router]);
+
+  const [oidcName, setOidcName] = useState<string>();
+  useEffect(() => {
+    void loadOidcConfig().then((config) => {
+      if (config.enabled) setOidcName(config.displayName);
+    }).catch(() => undefined);
+  }, []);
+
+  async function startOidc() {
+    setError('');
+    setSubmitting(true);
+    try {
+      await beginOidc();
+    } catch (caught) {
+      setError(errorMessage(caught));
+      setSubmitting(false);
+    }
+  }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -142,6 +161,11 @@ export default function LoginPage() {
                 {!submitting ? <ArrowRight size={15} /> : null}
               </button>
             </form>
+            {oidcName ? (
+              <button className="btn" type="button" disabled={submitting} onClick={() => void startOidc()}>
+                Sign in with {oidcName}
+              </button>
+            ) : null}
 
             <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 }}>
               <div>

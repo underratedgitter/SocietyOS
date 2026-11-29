@@ -110,6 +110,9 @@ export function AppShell({
           <div className="rail-user">
             <div className="rail-user-name">{session.user.name}</div>
             <div className="rail-user-role">{role ? roleLabel(role) : 'Platform operator'}</div>
+            <Link className="rail-link" href="/account" style={{ paddingLeft: 0 }}>
+              Account
+            </Link>
             <button className="rail-link" type="button" onClick={() => void logout()} style={{ paddingLeft: 0, marginTop: 10 }}>
               <LogOut size={15} strokeWidth={1.8} />
               Sign out

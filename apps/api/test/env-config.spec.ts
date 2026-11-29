@@ -27,6 +27,13 @@ const MANAGED_KEYS = [
   'DEVICE_SECRET_ENC_KEY',
   'MQTT_TLS_REJECT_UNAUTHORIZED',
   'STRIPE_SECRET_KEY',
+  'OIDC_ISSUER_URL',
+  'OIDC_CLIENT_ID',
+  'OIDC_CLIENT_SECRET',
+  'OIDC_REDIRECT_URL',
+  'OIDC_SCOPES',
+  'OIDC_DISPLAY_NAME',
+  'OIDC_ALLOWED_EMAIL_DOMAINS',
 ] as const;
 
 describe('loadEnv notification provider validation', () => {
@@ -57,6 +64,57 @@ describe('loadEnv notification provider validation', () => {
     process.env.REDIS_URL = 'redis://:secret@redis:6379';
     process.env.DATABASE_URL = 'postgresql://u:fixture-db-password@postgres:5432/db';
   }
+
+  function configureOidc() {
+    Object.assign(process.env, {
+      OIDC_ISSUER_URL: 'https://login.identity-provider.test-company.com/realm',
+      OIDC_CLIENT_ID: 'societyos-client',
+      OIDC_CLIENT_SECRET: 'client-secret-for-tests',
+      OIDC_REDIRECT_URL: new URL('/login/oidc', process.env.WEB_URL || 'http://localhost:3000').href,
+    });
+  }
+
+  it('disables OIDC when it is unconfigured', () => {
+    expect(loadEnv().oidc).toBeUndefined();
+  });
+
+  it('rejects a partial OIDC configuration', () => {
+    process.env.OIDC_DISPLAY_NAME = 'Company SSO';
+    expect(() => loadEnv()).toThrow('OIDC_ISSUER_URL');
+  });
+
+  it('loads OIDC defaults and normalizes an email domain allow-list', () => {
+    configureOidc();
+    process.env.REDIS_URL = 'redis://localhost:6379';
+    process.env.OIDC_ALLOWED_EMAIL_DOMAINS = 'Example.com, sub.example.com';
+    expect(loadEnv().oidc).toMatchObject({
+      scopes: 'openid email profile', displayName: 'Single sign-on',
+      allowedEmailDomains: ['example.com', 'sub.example.com'],
+    });
+  });
+
+  it.each([
+    ['OIDC_SCOPES', 'email profile'],
+    ['OIDC_ALLOWED_EMAIL_DOMAINS', '*.example.com'],
+    ['OIDC_REDIRECT_URL', 'https://external.test-company.com/login/oidc'],
+    ['OIDC_REDIRECT_URL', 'https://society.test-company.com/login/oidc?next=https://external.test-company.com'],
+    ['OIDC_ISSUER_URL', 'https://example.com/oauth'],
+    ['OIDC_ISSUER_URL', 'https://YOUR_TENANT.okta.com'],
+    ['OIDC_ISSUER_URL', 'http://login.test-company.com'],
+    ['OIDC_REDIRECT_URL', 'http://society.example.com/login/oidc'],
+    ['OIDC_CLIENT_SECRET', 'replace-with-client-secret'],
+  ])('rejects invalid production OIDC %s (%s)', (key, value) => {
+    useProduction();
+    process.env.WEB_URL = 'https://society.test-company.com';
+    configureOidc();
+    process.env[key] = value;
+    expect(() => loadEnv()).toThrow(key);
+  });
+
+  it('requires Redis for one-time OIDC transactions', () => {
+    configureOidc();
+    expect(() => loadEnv()).toThrow('REDIS_URL');
+  });
 
   it.each([
     ['JWT_ACCESS_SECRET', 'replace-with-at-least-32-random-characters'],

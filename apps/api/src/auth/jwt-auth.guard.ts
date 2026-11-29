@@ -21,6 +21,7 @@ export interface AuthedRequest extends Request {
   user?: JwtUser;
   authSource?: 'bearer' | 'cookie';
   authMfaEnrollmentId?: string;
+  authSessionId?: string;
   membership?: { societyId: string; role: string };
   flat?: { id: string; societyId: string };
   device?: { id: string; deviceUid: string; societyId: string; name: string; protocol: DeviceProtocol };
@@ -41,8 +42,11 @@ const PASSWORD_CHANGE_ALLOWED_PATHS = [
 export class JwtAuthGuard implements CanActivate {
   constructor(private readonly prisma: PrismaService) {}
 
-  async canActivate(context: ExecutionContext): Promise<boolean> {
-    const req = context.switchToHttp().getRequest<AuthedRequest>();
+  canActivate(context: ExecutionContext): Promise<boolean> {
+    return this.authenticate(context.switchToHttp().getRequest<AuthedRequest>());
+  }
+
+  async authenticate(req: AuthedRequest): Promise<boolean> {
     const header = req.headers.authorization;
     let token: string | undefined;
     let source: 'bearer' | 'cookie' = 'bearer';
@@ -131,6 +135,7 @@ export class JwtAuthGuard implements CanActivate {
       mustChangePassword: user.mustChangePassword,
     };
     req.authSource = source;
+    req.authSessionId = payload.sid;
 
     if (user.mustChangePassword && !this.isPasswordChangeAllowed(req.path)) {
       throw AppException.forbidden(

@@ -179,6 +179,7 @@ model User {
   biometricTemplates BiometricTemplate[]
   biometricIdentities BiometricIdentity[]
   pushTokens     PushDeviceToken[]
+  oidcIdentities OidcIdentity[]
 }
 
 model Session {
@@ -808,3 +809,17 @@ model PushDeviceToken {
   @@map("push_device_tokens")
 }
 
+
+model OidcIdentity {
+  id        String   @id @default(uuid()) @db.Uuid
+  issuer    String
+  subject   String
+  email     String
+  userId    String   @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([issuer, subject])
+  @@index([userId])
+}

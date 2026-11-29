@@ -2,12 +2,23 @@ import 'dotenv/config';
 import { Logger } from '@nestjs/common';
 import { createHash } from 'crypto';
 
+export interface OidcConfig {
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  redirectUrl: string;
+  scopes: string;
+  displayName: string;
+  allowedEmailDomains: string[];
+}
+
 export interface AppEnv {
   nodeEnv: 'development' | 'test' | 'production';
   isProduction: boolean;
   port: number;
   databaseUrl: string;
   redisUrl?: string;
+  oidc?: OidcConfig;
   mqttUrl?: string;
   mqttUsername?: string;
   mqttPassword?: string;
@@ -153,6 +164,66 @@ function httpUrl(name: string, fallback: string, isProduction = false): string {
   return normalized;
 }
 
+const OIDC_KEYS = [
+  'OIDC_ISSUER_URL', 'OIDC_CLIENT_ID', 'OIDC_CLIENT_SECRET', 'OIDC_REDIRECT_URL',
+  'OIDC_SCOPES', 'OIDC_DISPLAY_NAME', 'OIDC_ALLOWED_EMAIL_DOMAINS',
+];
+
+function oidcUrl(name: string, production: boolean): string {
+  const raw = str(name);
+  const value = httpUrl(name, '', production);
+  const url = new URL(value);
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (
+    raw.length > 512 || !/^[!-~]+$/.test(raw) || /[?#]/.test(raw) ||
+    url.username || url.password || (url.protocol === 'http:' && !loopback) ||
+    (url.href !== raw && url.href !== raw + '/')
+  ) fail(`${name} must be an absolute HTTPS URL without credentials, query, or fragment (HTTP loopback allowed in development)`);
+  if (production && (loopback || /(?:^|\.)(?:example\.(?:com|net|org)|example|invalid|localhost|test)\.?$/i.test(url.hostname) ||
+    /(?:^|[./])(?:your[-_]|replace[-_]|change[-_]?me)[a-z0-9_-]*/i.test(url.hostname + url.pathname))) {
+    fail(`${name} must not contain a placeholder`);
+  }
+  return raw;
+}
+
+function oidcConfig(production: boolean, webUrl: string, redisUrl?: string): OidcConfig | undefined {
+  if (!OIDC_KEYS.some((key) => process.env[key]?.trim())) return undefined;
+  const issuer = oidcUrl('OIDC_ISSUER_URL', production);
+  const clientId = str('OIDC_CLIENT_ID');
+  const clientSecret = str('OIDC_CLIENT_SECRET');
+  const redirectUrl = oidcUrl('OIDC_REDIRECT_URL', production);
+  if (redirectUrl !== new URL('/login/oidc', webUrl).href) {
+    fail('OIDC_REDIRECT_URL must be the /login/oidc URL on the WEB_URL origin');
+  }
+  if (production) {
+    rejectPlaceholder('OIDC_CLIENT_ID', clientId);
+    rejectPlaceholder('OIDC_CLIENT_SECRET', clientSecret);
+  }
+  if (!redisUrl) {
+    fail('REDIS_URL is required for OIDC');
+  }
+  try {
+    if (!['redis:', 'rediss:'].includes(new URL(redisUrl).protocol)) throw new Error();
+  } catch {
+    fail('REDIS_URL must be a Redis URL when OIDC is enabled');
+  }
+  const scopes = str('OIDC_SCOPES', 'openid email profile').split(/ +/);
+  if (!scopes.includes('openid') || !scopes.every((scope) => /^[\x21\x23-\x5b\x5d-\x7e]+$/.test(scope))) {
+    fail('OIDC_SCOPES must be a space-delimited list that includes openid');
+  }
+  const displayName = str('OIDC_DISPLAY_NAME', 'Single sign-on');
+  if (displayName.length > 80 || /[\u0000-\u001f\u007f]/.test(displayName)) {
+    fail('OIDC_DISPLAY_NAME must be at most 80 characters without control characters');
+  }
+  const allowedEmailDomains = (process.env.OIDC_ALLOWED_EMAIL_DOMAINS || '')
+    .split(',').map((domain) => domain.trim().toLowerCase()).filter(Boolean);
+  const domainPattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  if (allowedEmailDomains.some((domain) => domain.length > 253 || !domainPattern.test(domain))) {
+    fail('OIDC_ALLOWED_EMAIL_DOMAINS must list exact DNS domains separated by commas');
+  }
+  return { issuer, clientId, clientSecret, redirectUrl, scopes: scopes.join(' '), displayName, allowedEmailDomains };
+}
+
 export function loadEnv(): AppEnv {
   if (cached) return cached;
 
@@ -293,6 +364,7 @@ export function loadEnv(): AppEnv {
     port: int('API_PORT', 4000),
     databaseUrl,
     redisUrl,
+    oidc: oidcConfig(isProduction, webUrl, redisUrl),
     mqttUrl,
     mqttUsername,
     mqttPassword,

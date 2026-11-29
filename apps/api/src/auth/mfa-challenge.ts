@@ -11,6 +11,7 @@ export interface MfaChallengeClaims {
   revision: number;
   passwordBinding: string;
   pendingSecret?: string;
+  oidcIdentityId?: string;
 }
 
 export type MfaChallengeResponse = {
@@ -49,13 +50,16 @@ export function readMfaChallenge(token: string): MfaChallengeClaims {
       typeof payload.sub === 'string' && UUID_RE.test(payload.sub) &&
       typeof payload.revision === 'number' && Number.isSafeInteger(payload.revision) &&
       typeof payload.passwordBinding === 'string' &&
-      (payload.pendingSecret === undefined || typeof payload.pendingSecret === 'string')
+      (payload.pendingSecret === undefined || typeof payload.pendingSecret === 'string') &&
+      (payload.oidcIdentityId === undefined ||
+        (typeof payload.oidcIdentityId === 'string' && UUID_RE.test(payload.oidcIdentityId)))
     ) {
       return {
         userId: payload.sub,
         revision: payload.revision,
         passwordBinding: payload.passwordBinding,
         pendingSecret: payload.pendingSecret,
+        ...(payload.oidcIdentityId ? { oidcIdentityId: payload.oidcIdentityId } : {}),
       };
     }
   } catch {
