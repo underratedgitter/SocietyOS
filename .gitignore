@@ -16,6 +16,7 @@ blob-report/
 !.env.production.example
 infrastructure/docker/mosquitto/passwd
 infrastructure/docker/mosquitto/acl
+infrastructure/docker/mosquitto/.mqtt-credentials/
 infrastructure/docker/redis/password
 backups/
 apps/api/prisma/migrations/dev.db*

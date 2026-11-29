@@ -16,6 +16,7 @@ node_modules
 !**/.env.example
 infrastructure/docker/mosquitto/passwd
 infrastructure/docker/mosquitto/acl
+infrastructure/docker/mosquitto/.mqtt-credentials
 infrastructure/docker/redis/password
 apps/api/prisma/seed.ts
 docs/requirements/*.pdf

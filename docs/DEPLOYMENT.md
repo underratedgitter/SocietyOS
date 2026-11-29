@@ -64,7 +64,8 @@ openssl rand -hex 32   # NOTIFICATION_WEBHOOK_SECRET
 
 Rules enforced by the API at startup:
 
-- `NODE_ENV=production` requires `WEB_URL` to be an `https://` URL.
+- `NODE_ENV=production` requires HTTPS for the web URL, public app URL and
+  allowed browser origins. Secure cookies and rate limiting are mandatory.
 - `JWT_ACCESS_SECRET` and `CREDENTIAL_HMAC_KEY` must be at least 32 characters
   and must not contain the development placeholders.
 - `DEVICE_SECRET_ENC_KEY`, when set, must be 32 bytes of base64. If it is
@@ -135,7 +136,8 @@ Mosquitto refuses to start without the mounted password and ACL files; create
 them before the first `up`:
 
 ```bash
-MQTT_API_PASSWORD='...' MQTT_DEVICE_PASSWORD='...' \
+SOCIETY_ID='<society UUID>' DEVICE_ID='<device UUID>' \
+  MQTT_API_PASSWORD='...' MQTT_DEVICE_PASSWORD='...' \
   sh infrastructure/scripts/generate-mqtt-credentials.sh
 ```
 
@@ -145,6 +147,12 @@ them after dropping root; both are git-ignored. Use `sudo` to copy them into
 your secret manager. The ACL gives the API read/write on `society/#`
 and gives devices access only to their own command, acknowledgement, event,
 health and telemetry topics.
+
+Use the bootstrap script once for the first broker identity. It refuses to
+overwrite existing password or ACL files. For subsequent controllers, add a
+distinct username with `mosquitto_passwd` (without `-c`) and append a device ACL block for its
+society and device IDs. Preserve permissions and reload the broker after both
+files are updated. Keep the password separate from the device's HTTP token.
 
 The bundled broker listens on plaintext `1883` inside the private network only.
 If controllers connect over an untrusted network, either terminate MQTT TLS at

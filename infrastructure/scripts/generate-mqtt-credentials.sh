@@ -2,16 +2,23 @@
 set -eu
 
 # Usage:
-#   MQTT_API_PASSWORD='...' MQTT_DEVICE_PASSWORD='...' \
+#   SOCIETY_ID='...' DEVICE_ID='...' MQTT_API_PASSWORD='...' MQTT_DEVICE_PASSWORD='...' \
 #     sh infrastructure/scripts/generate-mqtt-credentials.sh
 #
 # Both files end up owned by the broker's mosquitto user (uid 1883) with mode
 # 600: the broker drops root and must still read them (e.g. on SIGHUP), and
 # mosquitto 2.x warns or refuses when they are owned by someone else.
 
-DEVICE_ID="${DEVICE_ID:-controller-main}"
-SOCIETY_ID="${SOCIETY_ID:-demo-society}"
+: "${SOCIETY_ID:?Set SOCIETY_ID}"
+: "${DEVICE_ID:?Set DEVICE_ID}"
 DEVICE_USERNAME="${DEVICE_USERNAME:-device-${DEVICE_ID}}"
+case "$SOCIETY_ID$DEVICE_ID$DEVICE_USERNAME" in
+  *[!a-zA-Z0-9_-]*) echo 'MQTT IDs and username must use letters, digits, underscores or hyphens' >&2; exit 1 ;;
+esac
+if [ "$DEVICE_USERNAME" = 'societyos-api' ]; then
+  echo 'DEVICE_USERNAME is reserved for the API' >&2
+  exit 1
+fi
 
 if [ "${DRY_RUN:-}" = "true" ] || [ "${DRY_RUN:-}" = "1" ]; then
   DIR="$(CDPATH= cd -- "$(dirname -- "$0")/../docker/mosquitto" && pwd)"
@@ -27,11 +34,18 @@ fi
 
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")/../docker/mosquitto" && pwd)"
 
-mkdir -p "$DIR"
+staging="$DIR/.mqtt-credentials"
+if ! mkdir -m 700 "$staging"; then
+  echo 'Cannot acquire broker bootstrap staging directory' >&2
+  exit 1
+fi
+trap 'rm -f "$staging/passwd" "$staging/acl"; rmdir "$staging"' EXIT
+if [ -e "$DIR/acl" ] || [ -L "$DIR/acl" ] || [ -e "$DIR/passwd" ] || [ -L "$DIR/passwd" ]; then
+  echo 'Broker credentials already exist. Update individual users and ACLs instead.' >&2
+  exit 1
+fi
 
-# A previous run left acl owned by the broker user; replace, don't rewrite.
-rm -f "$DIR/acl"
-cat > "$DIR/acl" <<ACL
+cat > "$staging/acl" <<ACL
 # API service: publishes commands and reads device telemetry/acks.
 user societyos-api
 topic readwrite society/#
@@ -48,14 +62,16 @@ topic write society/$SOCIETY_ID/device/$DEVICE_ID/health
 topic write society/$SOCIETY_ID/device/$DEVICE_ID/telemetry
 ACL
 
-chmod 600 "$DIR/acl"
+chmod 600 "$staging/acl"
 
 docker run --rm -i \
   -e API_PASS="$MQTT_API_PASSWORD" \
   -e DEVICE_PASS="$MQTT_DEVICE_PASSWORD" \
   -e DEVICE_USER="$DEVICE_USERNAME" \
-  -v "$DIR:/mosquitto/config" \
+  -v "$staging:/mosquitto/config" \
   eclipse-mosquitto:2.1.2-alpine \
-  sh -c 'set -e; rm -f /mosquitto/config/passwd; touch /mosquitto/config/passwd; mosquitto_passwd -b /mosquitto/config/passwd societyos-api "$API_PASS"; mosquitto_passwd -b /mosquitto/config/passwd "$DEVICE_USER" "$DEVICE_PASS"; chown mosquitto:mosquitto /mosquitto/config/passwd /mosquitto/config/acl; chmod 600 /mosquitto/config/passwd /mosquitto/config/acl'
+  sh -c 'set -e; umask 077; touch /mosquitto/config/passwd; mosquitto_passwd -b /mosquitto/config/passwd societyos-api "$API_PASS"; mosquitto_passwd -b /mosquitto/config/passwd "$DEVICE_USER" "$DEVICE_PASS"; chown mosquitto:mosquitto /mosquitto/config/passwd /mosquitto/config/acl; chmod 600 /mosquitto/config/passwd /mosquitto/config/acl'
+
+mv "$staging/passwd" "$staging/acl" "$DIR/"
 
 echo "Wrote $DIR/passwd and $DIR/acl for $DEVICE_USERNAME. Keep both files private and out of git."

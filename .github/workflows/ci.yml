@@ -175,6 +175,8 @@ jobs:
           docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml config -q
       - name: Syntax-check ops scripts
         run: for script in infrastructure/scripts/*.sh; do sh -n "$script"; done
+      - name: Test MQTT credential bootstrap
+        run: sh infrastructure/tests/mqtt-credentials.sh
       - name: Build API image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:

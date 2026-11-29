@@ -124,23 +124,19 @@ sos logs mosquitto | grep -i 'denied\|not authorised\|error'
 
 To rotate broker credentials:
 
-1. Generate new passwords and rewrite the files:
-
-   ```bash
-   MQTT_API_PASSWORD='new-api' MQTT_DEVICE_PASSWORD='new-device' \
-     sh infrastructure/scripts/generate-mqtt-credentials.sh
-   ```
-
-2. Update `MQTT_PASSWORD` for the API in `.env.production` (keep
-   `MQTT_USERNAME=societyos-api`).
+1. Use `mosquitto_passwd` without `-c` to update only the affected username in
+   the existing password file. Preserve the ACL, uid 1883 and mode 600. The
+   bootstrap script is for first-time setup.
+2. If rotating `societyos-api`, update `MQTT_PASSWORD` for the API in
+   `.env.production`. If rotating a controller, update only that device.
 3. Restart the affected services:
 
    ```bash
    sos up -d --force-recreate mosquitto api
    ```
 
-4. Update every controller with the new device password and re-provision it if
-   it also lost its API token.
+4. Confirm the API and affected controller reconnect. Rotate the device's HTTP
+   token separately if it was also compromised.
 
 The bundled broker is plaintext inside the compose network. Devices on an
 untrusted network must reach it through a TLS terminator or a certificate-enabled
@@ -227,8 +223,8 @@ uses per-process limits.
 1. Provision the host and check out the same revision.
 2. Restore `.env.production`, `infrastructure/docker/redis/password` and the
    Mosquitto `passwd`/`acl` files from the secret manager. The Mosquitto files
-   must be owned by uid 1883 with mode 600; regenerate them with
-   `generate-mqtt-credentials.sh` if ownership was lost in transit.
+   must be owned by uid 1883 with mode 600. Restore ownership and permissions
+   without regenerating the files so existing device entries remain valid.
 3. Start PostgreSQL and wait until it is healthy. Set `DUMP` to the verified
    archive. The restore script restarts the application services and their
    dependencies after the database transaction commits. Start the proxy last.
