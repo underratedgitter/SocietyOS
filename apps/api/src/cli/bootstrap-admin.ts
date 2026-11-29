@@ -2,14 +2,14 @@
  * Creates the first platform administrator for a fresh production database.
  * Runs without Nest so it can be executed from the API image:
  *
- *   node dist/cli/bootstrap-admin.js --email ops@example.com --name "Ops"
+ *   node dist/cli/bootstrap-admin.js --email ops@example.com --name "Ops" < password-file
  *
- * The account is created with mustChangePassword=true and a one-time password
- * printed to stdout. Existing users are never modified by this command.
+ * The account requires a password change at first sign-in. The password is read
+ * from standard input. Existing users are never modified by this command.
  */
 import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
-import { randomBytes } from 'crypto';
+import { readFileSync } from 'node:fs';
 import { getEnv } from '../config';
 
 function argument(name: string): string | undefined {
@@ -32,40 +32,50 @@ async function main(): Promise<void> {
   if (name.length < 2 || name.length > 120) {
     throw new Error('Provide a --name between 2 and 120 characters (or BOOTSTRAP_ADMIN_NAME)');
   }
+  if (process.stdin.isTTY) throw new Error('Provide a temporary password on standard input');
+  const temporaryPassword = readFileSync(0, 'utf8').replace(/\r?\n$/, '');
+  const passwordLength = Buffer.byteLength(temporaryPassword, 'utf8');
+  if (passwordLength < 16 || passwordLength > 72 || /[\r\n\0]/.test(temporaryPassword)) {
+    throw new Error('Provide a temporary password on standard input as a single line of 16 to 72 bytes');
+  }
+
   const { databaseUrl } = getEnv();
   const prisma = new PrismaClient({ datasourceUrl: databaseUrl });
   try {
-    const existing = await prisma.user.findUnique({ where: { email } });
-    if (existing) {
+    const created = await prisma.$transaction(async (tx) => {
+      if (await tx.user.findUnique({ where: { email } })) return false;
+      const user = await tx.user.create({
+        data: {
+          name,
+          email,
+          passwordHash: await bcrypt.hash(temporaryPassword, 12),
+          isPlatformAdmin: true,
+          mustChangePassword: true,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          actorUserId: user.id,
+          actorRole: 'PLATFORM_ADMIN',
+          action: 'PLATFORM_ADMIN_BOOTSTRAPPED',
+          entityType: 'User',
+          entityId: user.id,
+          meta: { email, source: 'cli' },
+        },
+      });
+      return true;
+    }).catch(() => {
+      throw new Error('Administrator bootstrap failed while writing the user or audit record');
+    });
+    if (!created) {
       throw new Error(
         'A user with this email already exists. Bootstrap never resets existing accounts; use the normal sign-in flow.',
       );
     }
-    const temporaryPassword = randomBytes(12).toString('base64url');
-    const user = await prisma.user.create({
-      data: {
-        name,
-        email,
-        passwordHash: await bcrypt.hash(temporaryPassword, 12),
-        isPlatformAdmin: true,
-        mustChangePassword: true,
-      },
-    });
-    await prisma.auditLog.create({
-      data: {
-        actorUserId: user.id,
-        actorRole: 'PLATFORM_ADMIN',
-        action: 'PLATFORM_ADMIN_BOOTSTRAPPED',
-        entityType: 'User',
-        entityId: user.id,
-        meta: { email, source: 'cli' },
-      },
-    }).catch(() => undefined);
 
     console.log('Platform administrator created.');
     console.log(`  email: ${email}`);
-    console.log(`  temporary password: ${temporaryPassword}`);
-    console.log('The password is shown once and must be changed at first sign-in.');
+    console.log('The password must be changed at first sign-in.');
   } finally {
     await prisma.$disconnect();
   }

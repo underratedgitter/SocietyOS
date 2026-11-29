@@ -186,13 +186,18 @@ runs in production; demo accounts and fixture credentials must never be created
 there. Create the first platform administrator explicitly:
 
 ```bash
-docker compose -f docker-compose.prod.yml exec api \
-  node dist/cli/bootstrap-admin.js --email ops@example.com --name "Operations"
+bootstrap_password_file=$(mktemp)
+openssl rand -base64 24 > "$bootstrap_password_file"
+docker compose -f docker-compose.prod.yml exec -T api \
+  node dist/cli/bootstrap-admin.js --email ops@example.com --name "Operations" \
+  < "$bootstrap_password_file"
 ```
 
-The command prints a one-time temporary password (the account must change it at
-first sign-in) and writes a `PLATFORM_ADMIN_BOOTSTRAPPED` audit entry. It never
-modifies an existing user; re-running it for the same email fails safely.
+Retrieve the temporary password from the private file through your secure
+credential handoff. Change it at first sign-in and remove the file afterward.
+The command creates the account and its `PLATFORM_ADMIN_BOOTSTRAPPED` audit
+entry in one transaction. It refuses to modify an existing user when re-run for
+the same email.
 
 Verify:
 
