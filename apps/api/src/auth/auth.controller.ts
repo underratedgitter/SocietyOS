@@ -127,8 +127,13 @@ export class AuthController {
     const accountKey = `auth:mfa:account:${claims.userId}`;
     const accountLimit = await this.rateLimit.hit(accountKey, 5, 15 * 60, { failClosed: true });
     if (!accountLimit.allowed) throw AppException.tooMany();
+    // The 15-minute window alone allows ~480 guesses a day to someone holding the password.
+    // A daily cap bounds that to 20 regardless of challenge or source IP.
+    const dailyKey = `auth:mfa:account-day:${claims.userId}`;
+    const dailyLimit = await this.rateLimit.hit(dailyKey, 20, 24 * 60 * 60, { failClosed: true });
+    if (!dailyLimit.allowed) throw AppException.tooMany();
     const result = await this.auth.verifyMfa(claims, dto.code, req.headers['user-agent']);
-    await Promise.all([this.rateLimit.decrement(ipKey), this.rateLimit.decrement(accountKey)]);
+    await Promise.all([ipKey, accountKey, dailyKey].map((key) => this.rateLimit.decrement(key)));
     return {
       ...this.sessionResponse(req, res, result),
       ...(result.recoveryCodes ? { recoveryCodes: result.recoveryCodes } : {}),

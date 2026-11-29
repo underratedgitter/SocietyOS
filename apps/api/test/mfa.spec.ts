@@ -132,4 +132,21 @@ describe('Privileged sign-in', () => {
     )).rejects.toMatchObject({ status: 429 });
     expect(hit).toHaveBeenCalledWith('auth:mfa:ip:203.0.113.1', 20, 900, { failClosed: true });
   });
+
+  it('caps verification attempts per account per day across challenges and IPs', async () => {
+    const { service, user } = fixture();
+    const login = await service.login(user.email, PASSWORD);
+    if (!('mfaRequired' in login)) throw new Error('Expected challenge');
+    const dailyKey = `auth:mfa:account-day:${USER_ID}`;
+    const hit = jest.fn(async (key: string) => ({ allowed: key !== dailyKey }));
+    const verifyMfa = jest.spyOn(service, 'verifyMfa');
+    const controller = new AuthController(service, { hit } as unknown as RateLimitService);
+    await expect(controller.verifyMfa(
+      { challenge: login.challenge, code: '123456' },
+      { headers: {}, ip: '198.51.100.7' } as AuthedRequest,
+      {} as Response,
+    )).rejects.toMatchObject({ status: 429 });
+    expect(hit).toHaveBeenCalledWith(dailyKey, 20, 86_400, { failClosed: true });
+    expect(verifyMfa).not.toHaveBeenCalled();
+  });
 });
