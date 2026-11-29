@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   ScrollView,
   StyleSheet,
@@ -28,6 +29,17 @@ export function LoginScreen() {
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [regPhone, setRegPhone] = useState('');
+  const [privacyAccepted, setPrivacyAccepted] = useState(false);
+
+  const openPrivacyNotice = async () => {
+    try {
+      setApiUrl(apiUrl.trim());
+      const notice = await api.getPrivacyNotice();
+      await Linking.openURL(new URL(notice.path, getApiUrl()).href);
+    } catch {
+      setLocalError('Could not open the privacy notice. Check the server settings and try again.');
+    }
+  };
   const [regRelationship, setRegRelationship] = useState<'OWNER' | 'TENANT' | 'FAMILY'>('OWNER');
   const [societies, setSocieties] = useState<PublicSociety[]>([]);
   const [selectedSocietyId, setSelectedSocietyId] = useState('');
@@ -107,6 +119,10 @@ export function LoginScreen() {
     }
     if (!selectedSocietyId) {
       setLocalError('Please select your residential society.');
+      return;
+    }
+    if (!privacyAccepted) {
+      setLocalError('Please read and acknowledge the privacy notice.');
       return;
     }
 
@@ -385,6 +401,23 @@ export function LoginScreen() {
                     );
                   })}
                 </View>
+              </View>
+
+              {/* Privacy notice acknowledgement (required by the API) */}
+              <View style={styles.formGroup}>
+                <TouchableOpacity
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: privacyAccepted }}
+                  onPress={() => setPrivacyAccepted((prev) => !prev)}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.privacyText}>
+                    {privacyAccepted ? '☑' : '☐'} I have read and acknowledge the privacy notice.
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity onPress={() => void openPrivacyNotice()}>
+                  <Text style={styles.privacyLink}>Read the privacy notice</Text>
+                </TouchableOpacity>
               </View>
 
               {/* Register Button */}
@@ -697,5 +730,15 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: colors.textMuted,
     marginTop: 4,
+  },
+  privacyText: {
+    fontSize: 13,
+    color: colors.textMuted,
+  },
+  privacyLink: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.primary,
+    marginTop: 6,
   },
 });

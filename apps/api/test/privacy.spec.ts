@@ -6,7 +6,11 @@ import { resetEnvCacheForTests } from '../src/config/env';
 import { BiometricsService } from '../src/devices/biometrics.service';
 import { erasePersonalData } from '../src/privacy/privacy-erasure';
 import { exportPersonalData } from '../src/privacy/privacy-export';
-import { BIOMETRIC_NOTICE_VERSION, erasureEligibleAt, retentionCutoffs, TOMBSTONE } from '../src/privacy/privacy-policy';
+import {
+  BIOMETRIC_NOTICE_VERSION, erasureEligibleAt, PRIVACY_NOTICE_VERSION, retentionCutoffs, TOMBSTONE,
+} from '../src/privacy/privacy-policy';
+import { RegistrationController } from '../src/registration/registration.controller';
+import { RegistrationService } from '../src/registration/registration.service';
 import { PrivacyService } from '../src/privacy/privacy.service';
 
 describe('Privacy deadlines', () => {
@@ -527,5 +531,12 @@ describe('PrivacyService & DPDP Data Rights (Unit)', () => {
       });
       expect(biometrics.evictUser).toHaveBeenCalledWith(SOCIETY_A, USER_ID);
     });
+  });
+});
+
+describe('Public privacy notice', () => {
+  it('publishes the notice version registration requires', () => {
+    const controller = new RegistrationController({} as RegistrationService, {} as RateLimitService);
+    expect(controller.privacyNotice()).toEqual({ version: PRIVACY_NOTICE_VERSION, path: '/privacy' });
   });
 });

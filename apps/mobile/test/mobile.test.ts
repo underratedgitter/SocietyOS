@@ -83,6 +83,31 @@ describe('Mobile API Client & Session Management', () => {
     }
   });
 
+  test('registration acknowledges the privacy notice version the server currently publishes', async () => {
+    setApiUrl('http://localhost:80/api/v1');
+    const originalFetch = globalThis.fetch;
+    const calls: { url: string; body?: string }[] = [];
+    globalThis.fetch = async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      calls.push({ url, body: typeof init?.body === 'string' ? init.body : undefined });
+      const body = url.endsWith('/public/privacy-notice')
+        ? { version: 'notice-v7', path: '/privacy' }
+        : { user: { id: 'u1' }, expiresIn: 900 };
+      return new Response(JSON.stringify(body), {
+        status: url.endsWith('/auth/register') ? 201 : 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+    try {
+      await api.registerUser({ name: 'New Resident', email: 'new@example.com', password: 'Resident#2026', societyId: 's1' });
+      assert.equal(calls[0].url, 'http://localhost:80/api/v1/public/privacy-notice');
+      assert.equal(calls[1].url, 'http://localhost:80/api/v1/auth/register');
+      assert.equal(JSON.parse(calls[1].body ?? '{}').privacyNoticeVersion, 'notice-v7');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test('refuses to send requests over cleartext HTTP when NODE_ENV=production', async () => {
     setApiUrl('http://localhost:80/api/v1');
     const originalEnv = process.env.NODE_ENV;

@@ -7,6 +7,7 @@ import type {
   PassView,
   PassWithCredentials,
   PublicFlat,
+  PrivacyNotice,
   PublicSociety,
   QuickPassRequest,
   QuickPassResult,
@@ -577,14 +578,23 @@ export const api = {
     return request<PublicFlat[]>(`/public/societies/${societyId}/flats`);
   },
 
+  async getPrivacyNotice(): Promise<PrivacyNotice> {
+    return request<PrivacyNotice>('/public/privacy-notice', { skipRefresh: true });
+  },
+
+  /**
+   * The caller must have shown the privacy notice and collected the user's acknowledgement.
+   * The version comes from the server so that shipped builds keep working when the notice changes.
+   */
   async registerUser(
     payload: RegisterUserRequest,
   ): Promise<RegisterUserResponse & { accessToken?: string; refreshToken?: string }> {
+    const { version } = await this.getPrivacyNotice();
     const res = await request<RegisterUserResponse & { accessToken?: string; refreshToken?: string }>(
       '/auth/register',
       {
         method: 'POST',
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, privacyNoticeVersion: version }),
         skipRefresh: true,
       },
     );
