@@ -82,6 +82,9 @@ jobs:
       - name: Seed demo data
         run: pnpm --filter @societyos/api db:seed
 
+      - name: Lint
+        run: pnpm lint
+
       - name: Typecheck
         run: pnpm typecheck
 

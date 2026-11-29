@@ -7,7 +7,6 @@
 
 let SecureStore: typeof import('expo-secure-store') | null = null;
 try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   SecureStore = require('expo-secure-store');
 } catch {
   SecureStore = null;

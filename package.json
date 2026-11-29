@@ -14,10 +14,15 @@
     "dev:simulator": "pnpm --filter @societyos/device-simulator dev",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
+    "lint": "eslint .",
     "typecheck": "pnpm -r typecheck",
     "db:migrate": "pnpm --filter @societyos/api db:migrate",
     "db:deploy": "pnpm --filter @societyos/api db:deploy",
     "db:reset": "pnpm --filter @societyos/api db:reset",
     "db:seed": "pnpm --filter @societyos/api db:seed"
+  },
+  "devDependencies": {
+    "@typescript-eslint/parser": "^8.74.0",
+    "eslint": "^9.39.5"
   }
 }
