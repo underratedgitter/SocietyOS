@@ -25,7 +25,8 @@ Include:
 
 Do not test against a production deployment, other societies' data, or
 physical gate hardware without written authorization. Use a local or preview
-stack with seeded demo data.
+stack with seeded demo data. Remove tenant records, visitor credentials,
+and biometric identifiers from any attachments before sharing.
 
 We aim to acknowledge a report within two business days, provide an initial
 assessment within five business days, and coordinate disclosure after a fix is
@@ -33,9 +34,8 @@ available. Please give us a reasonable window before publishing details.
 
 ## Supported versions
 
-The project is pre-1.0 and ships from `main`. Security fixes are applied to the
-latest commit and the current pilot deployment; older revisions are not
-maintained. There are no long-term support branches yet.
+Security fixes apply to the current 1.x release line. Older preview revisions
+have no maintenance support.
 
 ## Security model
 
@@ -55,7 +55,7 @@ maintained. There are no long-term support branches yet.
 | Input handling | Global whitelist validation, 100 KB JSON limit, strict error envelope without internals |
 | Browser hardening | CSP, frame denial, `nosniff`, strict referrer policy, permissions policy |
 | Audit | Append-only-by-convention `AuditLog` and `AccessEvent` rows for admin actions and every access decision |
-| Secrets at startup | Production refuses placeholder JWT/HMAC secrets and non-HTTPS `WEB_URL` |
+| Secrets at startup | Production refuses placeholder credentials, insecure origins and disabled rate limiting or MQTT certificate verification |
 
 Detailed flows are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); deployment
 hardening is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
@@ -69,14 +69,14 @@ Treat them as risks to close before a public or multi-society rollout.
   unique passwords, restrict admin accounts and rotate credentials after staff
   changes.
 - **Single API instance.** Background maintenance and notification draining are
-  in-process. Running multiple replicas requires a queue and distributed locks;
-  rate limits also become per-process unless `REDIS_URL` is set.
+  in-process. Running multiple replicas requires a queue and distributed locks.
+  Production requires Redis-backed rate limiting at startup.
 - **MQTT is plaintext inside the compose network.** It must not be exposed
   directly. Controllers on an untrusted network need a TLS listener or a TLS
   terminator; otherwise broker credentials and traffic can be intercepted.
-- **One shared device broker identity** (`societyos-device`) is used by the
-  bundled configuration. A stolen device broker password works for every
-  controller. Move to per-device broker identities before a wider rollout.
+- **Provision a broker identity per device.** Start with the API identity and
+  create a scoped broker identity and ACL for every controller using
+  the [deployment guide](docs/DEPLOYMENT.md#2-generate-broker-credentials).
 - **The six-digit PIN has a one-million-value space.** Verification is rate
   limited per credential and per actor and emits alerts, but PINs are
   intentionally short for usability. Prefer QR for higher-assurance sites.
@@ -96,8 +96,9 @@ Treat them as risks to close before a public or multi-society rollout.
   a migration invalidates existing PIN/QR hashes; rotating
   `DEVICE_SECRET_ENC_KEY` without re-encryption makes device command secrets
   unreadable.
-- **No biometrics.** Face/fingerprint entry is explicitly out of scope for this
-  release.
+- **Biometric integrations require separate acceptance.** Validate compatible
+  hardware and firmware and complete the deployment-specific privacy review
+  before enabling biometric entry.
 - **Localization/time zones** are handled per society, but the pilot has not
   been assessed for privacy regimes beyond the documented data model.
 
@@ -109,7 +110,8 @@ Treat them as risks to close before a public or multi-society rollout.
 - [ ] `.env.production` mode `600`, outside git, backed up in a secret manager.
 - [ ] Generated Mosquitto `passwd` and `acl` files mounted read-only; broker
       port not published to the host.
-- [ ] TLS terminated in front of Nginx; only port 80/443 exposed.
+- [ ] TLS terminated in front of Nginx; the internal HTTP listener is restricted
+      to the TLS terminator. Remote devices connect through an MQTT TLS endpoint.
 - [ ] PostgreSQL and Redis not published; strong database password; disk
       encryption at the host level.
 - [ ] Nightly encrypted backups with tested restores.

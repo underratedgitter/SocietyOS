@@ -765,6 +765,8 @@ describe('OWASP API Security Audit & Hardening Suite', () => {
       Object.assign(process.env, {
         NODE_ENV: 'production',
         WEB_URL: 'https://society.example.com',
+        APP_BASE_URL: 'https://society.example.com',
+        DATABASE_URL: 'postgresql://u:fixture-db-password@postgres:5432/db',
         JWT_ACCESS_SECRET: 'prod-access-secret-0123456789abcdef0123456789',
         CREDENTIAL_HMAC_KEY: 'prod-credential-key-0123456789abcdef0123456789',
         REDIS_URL: 'redis://:secret@redis:6379',

@@ -25,8 +25,8 @@ never paste their values into an incident channel.
 3. Read the `components` object in `readyz`:
    - `database: down` → API returns `503`; all writes fail. Go to
      [PostgreSQL unavailable](#postgresql-unavailable).
-   - `redis: degraded` → rate limiting is per-process and less strict. Gate
-     verification still works.
+   - `redis: degraded` → authentication limits fail closed. Gate verification
+     continues with per-process limits.
    - `mqtt: degraded` → guard and kiosk verification still work, but device
      verification returns `CONTROLLER_UNAVAILABLE` and no gate opens.
 4. Correlate a failing request by `x-request-id` from the browser response with
@@ -124,23 +124,19 @@ sos logs mosquitto | grep -i 'denied\|not authorised\|error'
 
 To rotate broker credentials:
 
-1. Generate new passwords and rewrite the files:
-
-   ```bash
-   MQTT_API_PASSWORD='new-api' MQTT_DEVICE_PASSWORD='new-device' \
-     sh infrastructure/scripts/generate-mqtt-credentials.sh
-   ```
-
-2. Update `MQTT_PASSWORD` for the API in `.env.production` (keep
-   `MQTT_USERNAME=societyos-api`).
+1. Use `mosquitto_passwd` without `-c` to update only the affected username in
+   the existing password file. Preserve the ACL, uid 1883 and mode 600. The
+   bootstrap script is for first-time setup.
+2. If rotating `societyos-api`, update `MQTT_PASSWORD` for the API in
+   `.env.production`. If rotating a controller, update only that device.
 3. Restart the affected services:
 
    ```bash
    sos up -d --force-recreate mosquitto api
    ```
 
-4. Update every controller with the new device password and re-provision it if
-   it also lost its API token.
+4. Confirm the API and affected controller reconnect. Rotate the device's HTTP
+   token separately if it was also compromised.
 
 The bundled broker is plaintext inside the compose network. Devices on an
 untrusted network must reach it through a TLS terminator or a certificate-enabled
@@ -204,10 +200,12 @@ reachable.
 
 ## Redis outage
 
-Redis only backs rate limiting. The API logs a warning and falls back to the
-in-process limiter, then reconnects automatically.
+Redis backs rate limiting. Production startup requires a successful Redis
+connection. If an established connection fails, the API retries it.
+Authentication requests fail closed during the outage, while gate verification
+uses per-process limits.
 
-- Expect weaker cross-replica limits if you run more than one API instance.
+- Expect weaker cross-replica gate limits if you run more than one API instance.
 - Do not restart the API just for Redis. Restart Redis when convenient:
 
   ```bash
@@ -225,18 +223,20 @@ in-process limiter, then reconnects automatically.
 1. Provision the host and check out the same revision.
 2. Restore `.env.production`, `infrastructure/docker/redis/password` and the
    Mosquitto `passwd`/`acl` files from the secret manager. The Mosquitto files
-   must be owned by uid 1883 with mode 600; regenerate them with
-   `generate-mqtt-credentials.sh` if ownership was lost in transit.
-3. Start PostgreSQL only, restore the dump, then start the rest:
+   must be owned by uid 1883 with mode 600. Restore ownership and permissions
+   without regenerating the files so existing device entries remain valid.
+3. Start PostgreSQL and wait until it is healthy. Set `DUMP` to the verified
+   archive. The restore script restarts the application services and their
+   dependencies after the database transaction commits. Start the proxy last.
 
    ```bash
-   sos up -d postgres
-   CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh backups/societyos-<stamp>.dump
-   sos up -d
+   sos up -d --wait postgres
+   CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh "$DUMP"
+   sos up -d --wait
    ```
 
-   The restore runs in one transaction: on error it rolls back, prints the
-   failure and leaves `api`/`web` stopped.
+   If the database transaction fails, it rolls back and leaves `api` and
+   `web` stopped.
 4. Verify `/healthz`, `/api/v1/readyz`, sign-in, one pass issuance and one
    guard verification.
 5. Reissue device credentials if `DEVICE_SECRET_ENC_KEY` was lost; stored device

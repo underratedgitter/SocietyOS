@@ -9,6 +9,7 @@ services:
       COOKIE_SECURE: "false"
       CORS_ORIGINS: http://localhost
       PAYMENTS_MOCK_MODE: "true"
-    # Only the preview overlay ships TypeScript sources so the demo seed can run.
+    # Mount the local fixtures and their source imports only in preview.
     volumes:
       - ./apps/api/src:/app/apps/api/src:ro
+      - ./apps/api/prisma/seed.ts:/app/apps/api/prisma/seed.ts:ro

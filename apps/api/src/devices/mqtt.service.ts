@@ -55,7 +55,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       connectTimeout: 5000,
       clean: true,
       protocolVersion: 5,
-      rejectUnauthorized: process.env.MQTT_TLS_REJECT_UNAUTHORIZED !== 'false',
+      rejectUnauthorized: env.mqttTlsRejectUnauthorized,
     });
     this.client.on('connect', () => {
       this.connectedFlag = true;

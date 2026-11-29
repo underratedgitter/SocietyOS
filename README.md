@@ -200,7 +200,12 @@ The full stack (PostgreSQL, Redis, authenticated Mosquitto, API, web and Nginx) 
 ```bash
 cp .env.production.example .env.production
 # Replace every secret and password in .env.production first.
-MQTT_API_PASSWORD='<api-password>' MQTT_DEVICE_PASSWORD='<device-password>' \
+mkdir -p infrastructure/docker/redis
+openssl rand -hex 24 > infrastructure/docker/redis/password
+chmod 600 infrastructure/docker/redis/password
+# Use the same password in REDIS_URL in .env.production.
+SOCIETY_ID=demo-society DEVICE_ID=controller-main \
+  MQTT_API_PASSWORD='<api-password>' MQTT_DEVICE_PASSWORD='<device-password>' \
   sh infrastructure/scripts/generate-mqtt-credentials.sh
 
 docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml up -d --build

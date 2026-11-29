@@ -64,7 +64,8 @@ openssl rand -hex 32   # NOTIFICATION_WEBHOOK_SECRET
 
 Rules enforced by the API at startup:
 
-- `NODE_ENV=production` requires `WEB_URL` to be an `https://` URL.
+- `NODE_ENV=production` requires HTTPS for the web URL, public app URL and
+  allowed browser origins. Secure cookies and rate limiting are mandatory.
 - `JWT_ACCESS_SECRET` and `CREDENTIAL_HMAC_KEY` must be at least 32 characters
   and must not contain the development placeholders.
 - `DEVICE_SECRET_ENC_KEY`, when set, must be 32 bytes of base64. If it is
@@ -83,8 +84,9 @@ chmod 600 infrastructure/docker/redis/password
 # REDIS_URL=redis://:<contents of the password file>@redis:6379
 ```
 
-If the two disagree the API logs `NOAUTH`/`WRONGPASS`, `readyz` reports
-`redis: degraded` and rate limiting silently falls back to per-process memory.
+With production rate limiting enabled, an authentication error blocks API
+startup. If Redis fails after startup, `readyz` reports `redis: degraded`.
+Authentication limits fail closed and gate verification uses per-process counters.
 
 Keep `.env.production` out of git (it is ignored). Back it up in your secret
 manager; losing `CREDENTIAL_HMAC_KEY` invalidates every issued credential hash,
@@ -104,10 +106,10 @@ unreadable.
 | `CREDENTIAL_HMAC_KEY` | yes | Keyed hash for PIN/QR credentials (32+ chars) |
 | `CREDENTIAL_HMAC_KEY_ID` | no | Key version stored with each hash; default `v1` |
 | `DEVICE_SECRET_ENC_KEY` | recommended | Base64 32-byte key that encrypts device command secrets |
-| `REDIS_URL` | yes (prod stack) | `redis://:<password>@redis:6379`; password must match `infrastructure/docker/redis/password`. Unset or wrong falls back to per-process rate limiting |
+| `REDIS_URL` | yes (prod stack) | `redis://:<password>@redis:6379`; password must match `infrastructure/docker/redis/password`. Missing or invalid configuration blocks startup with production rate limiting enabled |
 | `MQTT_URL` | no | Broker URL, e.g. `mqtt://mosquitto:1883`; devices degrade without it |
 | `MQTT_USERNAME` / `MQTT_PASSWORD` | with MQTT | Broker identity for the API |
-| `MQTT_TLS_REJECT_UNAUTHORIZED` | no | Set `false` only for a self-signed broker certificate |
+| `MQTT_TLS_REJECT_UNAUTHORIZED` | no | Defaults to `true`. Production requires certificate verification. For a private CA, provide its PEM bundle with `NODE_EXTRA_CA_CERTS`. |
 | `COOKIE_SECURE` | no | Defaults to `true` in production; keep it true |
 | `ENABLE_SWAGGER` | no | Defaults to `false` in production |
 | `RATE_LIMIT_ENABLED` | no | Defaults to `true` |
@@ -126,7 +128,7 @@ Set outside `.env.production`:
 | Variable | Where | Purpose |
 | --- | --- | --- |
 | `API_INTERNAL_URL` | web image build arg (compose sets `http://api:4000`) | Target of the Next.js `/api/v1` rewrite. Baked in at build time; changing it at runtime has no effect |
-| `NGINX_HTTP_BIND` | shell or `./.env` when running compose | Host bind for Nginx, default `80`. Use `127.0.0.1:80` when the TLS terminator runs on the same host |
+| `NGINX_HTTP_BIND` | shell or `./.env` when running compose | Host bind for Nginx, default `127.0.0.1:80`. Use a firewalled private bind for an external TLS terminator |
 
 ## 2. Generate broker credentials
 
@@ -134,7 +136,7 @@ Mosquitto refuses to start without the mounted password and ACL files; create
 them before the first `up`:
 
 ```bash
-MQTT_API_PASSWORD='...' MQTT_DEVICE_PASSWORD='...' \
+MQTT_API_PASSWORD='...' \
   sh infrastructure/scripts/generate-mqtt-credentials.sh
 ```
 
@@ -144,6 +146,26 @@ them after dropping root; both are git-ignored. Use `sudo` to copy them into
 your secret manager. The ACL gives the API read/write on `society/#`
 and gives devices access only to their own command, acknowledgement, event,
 health and telemetry topics.
+
+On a fresh install, this creates only the API identity so it can start before
+any society or device exists. The bootstrap script refuses to overwrite
+existing password or ACL files. After provisioning each controller, add its
+own username with `mosquitto_passwd` (without `-c`) and add the ACL below,
+using that controller's society and device UUIDs. Preserve permissions and
+reload the broker after updating both files. Keep the MQTT password separate
+from the controller's HTTP token.
+
+```text
+user device-<device UUID>
+topic read society/<society UUID>/device/<device UUID>/commands
+topic write society/<society UUID>/device/<device UUID>/acknowledgements
+topic write society/<society UUID>/device/<device UUID>/events
+topic write society/<society UUID>/device/<device UUID>/health
+topic write society/<society UUID>/device/<device UUID>/telemetry
+```
+
+When your IDs are already known, the initial bootstrap can create one device
+entry by passing `SOCIETY_ID`, `DEVICE_ID` and `MQTT_DEVICE_PASSWORD` together.
 
 The bundled broker listens on plaintext `1883` inside the private network only.
 If controllers connect over an untrusted network, either terminate MQTT TLS at
@@ -164,13 +186,18 @@ runs in production; demo accounts and fixture credentials must never be created
 there. Create the first platform administrator explicitly:
 
 ```bash
-docker compose -f docker-compose.prod.yml exec api \
-  node dist/cli/bootstrap-admin.js --email ops@example.com --name "Operations"
+bootstrap_password_file=$(mktemp)
+openssl rand -base64 24 > "$bootstrap_password_file"
+docker compose -f docker-compose.prod.yml exec -T api \
+  node dist/cli/bootstrap-admin.js --email ops@example.com --name "Operations" \
+  < "$bootstrap_password_file"
 ```
 
-The command prints a one-time temporary password (the account must change it at
-first sign-in) and writes a `PLATFORM_ADMIN_BOOTSTRAPPED` audit entry. It never
-modifies an existing user; re-running it for the same email fails safely.
+Retrieve the temporary password from the private file through your secure
+credential handoff. Change it at first sign-in and remove the file afterward.
+The command creates the account and its `PLATFORM_ADMIN_BOOTSTRAPPED` audit
+entry in one transaction. It refuses to modify an existing user when re-run for
+the same email.
 
 Verify:
 
@@ -196,12 +223,9 @@ port 80:
 Keep `WEB_URL` set to the public `https://` origin. Secure cookies are enabled
 by default in production; the browser sees only the TLS origin, so they work.
 
-When the terminator runs on the same host, bind Nginx to loopback so plaintext
-`:80` is not reachable from the internet:
-
-```bash
-echo 'NGINX_HTTP_BIND=127.0.0.1:80' >> .env   # compose interpolation file
-```
+The default Nginx host bind is `127.0.0.1:80`. A terminator on the same host
+can use it directly. For an external terminator, set `NGINX_HTTP_BIND` to
+the host’s private IP and port and restrict ingress to the terminator’s addresses.
 
 ### Client IPs behind the terminator
 
@@ -256,8 +280,9 @@ Example cron entry (cron has a minimal `PATH`, so make sure `docker` is on it):
 15 2 * * * cd /opt/societyos && BACKUP_DIR=/var/backups/societyos RETENTION_DAYS=30 /bin/sh infrastructure/scripts/backup-postgres.sh >> /var/log/societyos-backup.log 2>&1
 ```
  Schedule it from cron or a systemd timer and
-copy dumps off the host. Redis is a cache and Mosquitto persistence only holds
-in-flight broker state, so PostgreSQL is the only data that must be backed up.
+copy dumps to encrypted off-host storage. Retain the configuration and
+cryptographic keys in the secret manager alongside the database recovery plan.
+Redis and Mosquitto data volumes are disposable.
 
 Restore is destructive and guarded:
 
@@ -312,8 +337,8 @@ The pilot stack is deliberately single-instance:
   distributed lock before running several replicas.
 - MQTT subscriptions assume one API consumer. Multiple replicas would each
   receive acknowledgements; make ack handling idempotent or dedicate a worker.
-- Rate limiting uses Redis when configured and a per-process memory limiter
-  otherwise; always set `REDIS_URL` when scaling.
+- Production rate limiting requires Redis at startup. A later outage denies
+  authentication requests and leaves per-process limits for gate verification.
 - Sessions, idempotency records and passes live in PostgreSQL, so they are
   already shared.
 
@@ -335,4 +360,4 @@ docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml \
 ```
 
 The preview overlay sets `NODE_ENV=development`, lowers the HTTPS-only check and
-mounts `apps/api/src` so the TypeScript seed can run. Never expose it publicly.
+mounts `apps/api/prisma/seed.ts` and `apps/api/src` for the preview seed. Never expose it publicly.
