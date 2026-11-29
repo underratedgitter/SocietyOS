@@ -3,6 +3,7 @@ import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../common/prisma.service';
 import { AppException } from '../common/app.exception';
 import { paramStr } from '../common/params';
+import { scopeRequestToOwner } from '../common/tenant-scope';
 import { AuthedRequest } from './jwt-auth.guard';
 import { ROLES_KEY } from './require-roles.decorator';
 
@@ -23,6 +24,7 @@ export class FlatScopeGuard implements CanActivate {
     const flatId = paramStr(req.params.flatId);
     if (!flatId) throw AppException.forbidden('MISSING_FLAT_SCOPE', 'Flat scope is required');
 
+    await scopeRequestToOwner(this.prisma, 'flat', flatId);
     const flat = await this.prisma.flat.findUnique({
       where: { id: flatId },
       include: { building: { select: { societyId: true } } },

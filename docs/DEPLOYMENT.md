@@ -59,6 +59,7 @@ each file read-only under `/run/secrets` in the service that needs it.
 | --- | --- | --- |
 | `infrastructure/docker/secrets/api_config` | API `KEY=value` settings from the table below, in dotenv syntax | `600`, UID/GID `10001:10001` for the API user |
 | `infrastructure/docker/secrets/postgres_password` | PostgreSQL role password on one line | `600` |
+| `infrastructure/docker/secrets/postgres_app_password` | Password of the non-owner `societyos_app` role on one line. Only `setup-postgres-app-role.sh` reads it; Compose does not mount it | `600` |
 | `infrastructure/docker/secrets/mqtt_health_options` | Two lines, `-u societyos-api` and `-P <API MQTT password>` | `600` |
 | `infrastructure/docker/secrets/mqtt_tls_cert` | Broker server certificate and intermediate chain in PEM, leaf first | `644` |
 | `infrastructure/docker/secrets/mqtt_tls_key` | Broker's PEM server private key | `600`, UID/GID `1883:1883` for Mosquitto |
@@ -81,6 +82,7 @@ openssl rand -hex 32   # JWT_ACCESS_SECRET
 openssl rand -hex 32   # CREDENTIAL_HMAC_KEY
 openssl rand -base64 32 # DEVICE_SECRET_ENC_KEY (must decode to exactly 32 bytes)
 openssl rand -hex 24   # POSTGRES_PASSWORD
+openssl rand -hex 24   # societyos_app password (postgres_app_password)
 openssl rand -hex 24   # Redis password
 openssl rand -hex 24   # MQTT_API_PASSWORD
 openssl rand -hex 24   # MQTT_DEVICE_PASSWORD
@@ -97,7 +99,9 @@ Rules enforced by the API at startup:
   omitted the key is derived from `CREDENTIAL_HMAC_KEY`; set it explicitly so
   rotating the HMAC key does not make stored device secrets unreadable.
 
-Match the password files to `DATABASE_URL` and `REDIS_URL` in `api_config`.
+Match the password files to `DATABASE_URL` and `REDIS_URL` in `api_config`:
+`postgres_password` belongs to the owner in `MIGRATION_DATABASE_URL`, and
+`postgres_app_password` to the app role in `DATABASE_URL`.
 Percent-encode URL credentials where needed. The API's `MQTT_USERNAME` and
 `MQTT_PASSWORD` must match the broker account and the two lines in
 `mqtt_health_options`.
@@ -134,7 +138,8 @@ directly on the API container.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
-| `DATABASE_URL` | yes | PostgreSQL connection string used by the API and migrations |
+| `DATABASE_URL` | yes | PostgreSQL connection string the API serves with. Use the non-owner app role (`postgresql://societyos_app:<password>@postgres:5432/societyos?schema=public`) so [row-level security](RLS.md) applies |
+| `MIGRATION_DATABASE_URL` | recommended | Owner connection string used only by `prisma migrate deploy` at container start (`postgresql://societyos:<password>@postgres:5432/societyos?schema=public`). Must name the same host, database and schema as `DATABASE_URL`. If unset, migrations use `DATABASE_URL` and the API logs a warning: with an owner `DATABASE_URL`, tenant isolation is application-only |
 | `WEB_URL` | yes | Public HTTPS origin; used for CORS, cookies and links |
 | `APP_BASE_URL` | no | Base URL in notifications; defaults to `WEB_URL` |
 | `JWT_ACCESS_SECRET` | yes | Signs access tokens (32+ chars) |
@@ -258,14 +263,31 @@ and an isolated live broker test when Docker is running.
 
 ## 3. Build and start
 
+Create the API's database role before its first start. The script is
+idempotent; it creates or updates `societyos_app` (`LOGIN`, `NOBYPASSRLS`, DML
+only, no access to `_prisma_migrations`) and keeps the password out of process
+arguments:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d postgres
+APP_DB_PASSWORD_FILE=infrastructure/docker/secrets/postgres_app_password \
+  sh infrastructure/scripts/setup-postgres-app-role.sh
+```
+
 ```bash
 docker compose -f docker-compose.prod.yml build
 docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml ps
+docker compose -f docker-compose.prod.yml logs api | grep 'RLS:'
 ```
 
+The last command should print `RLS: enforced for database role "societyos_app"`.
+To enable this on a deployment that predates it, follow the
+[RLS rollout runbook](RLS.md#enable-on-an-existing-deployment).
+
 The API and its Node CLI commands load `api_config` in the Compose stack.
-The API image applies `prisma migrate deploy` on start, then serves. It never
+The API image applies `prisma migrate deploy` on start as the owner in
+`MIGRATION_DATABASE_URL`, then serves as the app role in `DATABASE_URL`. It never
 runs `prisma migrate dev`. No seed
 runs in production; demo accounts and fixture credentials must never be created
 there. Create the first platform administrator explicitly:
@@ -393,6 +415,11 @@ Migrations are forward-only. Before an upgrade that includes a migration, take a
 backup. To roll back application code, check out the previous revision, rebuild
 and start; the database schema must still be compatible. If a migration itself
 is faulty, restore the pre-upgrade dump instead of hand-editing the schema.
+
+To stop enforcing row-level security without a schema change, point
+`DATABASE_URL` back at the owner and recreate the API; see
+[RLS rollback](RLS.md#roll-back). Restoring a dump into a new cluster needs the
+app role first: run `setup-postgres-app-role.sh` before `restore-postgres.sh`.
 
 Tag images before replacing them so rollback does not depend on a rebuild:
 

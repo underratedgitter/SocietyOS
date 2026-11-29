@@ -7,10 +7,10 @@ const BROKER_URL = process.env.MQTT_TEST_URL?.trim() || '';
 process.env.MQTT_URL = BROKER_URL;
 
 import { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import mqtt from 'mqtt';
 import request from 'supertest';
-import { PrismaService } from '../../src/common/prisma.service';
 import { commandTopic, MqttService } from '../../src/devices/mqtt.service';
 import {
   AckSignature,
@@ -28,8 +28,7 @@ import {
   login,
   provisionDevice,
   uniqueSuffix,
-  waitFor,
-} from './support';
+  waitFor, createOwnerPrisma } from './support';
 
 interface SignedCommand extends SignableCommand {
   signature: string;
@@ -40,7 +39,7 @@ const describeWithBroker = BROKER_URL ? describe : describe.skip;
 describeWithBroker('MQTT signed command protocol (integration)', () => {
   let app: INestApplication;
   let server: ReturnType<INestApplication['getHttpServer']>;
-  let prisma: PrismaService;
+  let prisma: PrismaClient;
   let mqttService: MqttService;
   let admin: Agent;
   let resident: Agent;
@@ -60,7 +59,7 @@ describeWithBroker('MQTT signed command protocol (integration)', () => {
   beforeAll(async () => {
     app = await createTestApp();
     server = app.getHttpServer();
-    prisma = app.get(PrismaService);
+    prisma = createOwnerPrisma();
     mqttService = app.get(MqttService);
 
     await waitFor(() => Promise.resolve(mqttService.connected), {
@@ -159,6 +158,7 @@ describeWithBroker('MQTT signed command protocol (integration)', () => {
       await prisma.accessPoint.deleteMany({ where: { id: accessPointId } }).catch(() => undefined);
     }
     await app.close();
+    await prisma?.$disconnect();
   });
 
   function nextCommand(timeoutMs = 5_000): Promise<SignedCommand> {

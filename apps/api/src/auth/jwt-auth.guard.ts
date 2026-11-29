@@ -4,6 +4,7 @@ import * as jwt from 'jsonwebtoken';
 import { PrismaService } from '../common/prisma.service';
 import { AppException } from '../common/app.exception';
 import { parseCookies } from '../common/crypto.util';
+import { runWithRlsBypass, setRequestUserId } from '../common/rls-context';
 import { getEnv } from '../config';
 import { ACCESS_COOKIE } from './auth.constants';
 import { DeviceProtocol } from '@prisma/client';
@@ -89,7 +90,7 @@ export class JwtAuthGuard implements CanActivate {
     // Reload server-side state so revoked sessions (logout, rotation, password change),
     // disabled accounts, role changes and forced password changes take effect without
     // waiting for token expiry.
-    const session = await this.prisma.session.findUnique({
+    const session = await runWithRlsBypass('AUTH_SESSION', () => this.prisma.session.findUnique({
       where: { id: payload.sid },
       select: {
         userId: true,
@@ -108,7 +109,7 @@ export class JwtAuthGuard implements CanActivate {
           },
         },
       },
-    });
+    }));
     if (
       !session ||
       session.userId !== payload.sub ||
@@ -118,6 +119,7 @@ export class JwtAuthGuard implements CanActivate {
       throw AppException.unauthorized('UNAUTHENTICATED', 'Authentication required');
     }
     const { user } = session;
+    setRequestUserId(user.id);
     if (!user.isPlatformAdmin && user.memberships.length === 0) {
       throw AppException.forbidden('ACCOUNT_DISABLED', 'This account has no active society membership');
     }

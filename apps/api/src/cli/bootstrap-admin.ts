@@ -45,6 +45,8 @@ async function main(): Promise<void> {
     const passwordHash = await bcrypt.hash(temporaryPassword, 12);
     const created = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('bootstrap-admin'), hashtext(current_schema()))`;
+      // RLS_BYPASS: BOOTSTRAP_ADMIN (no Nest context here; the audit row has no society)
+      await tx.$executeRaw`SELECT set_config('app.bypass_rls', 'on', true)`;
       if (await tx.user.findFirst({ where: { isPlatformAdmin: true }, select: { id: true } })) {
         return 'admin-exists';
       }

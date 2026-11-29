@@ -17,6 +17,7 @@ export interface AppEnv {
   isProduction: boolean;
   port: number;
   databaseUrl: string;
+  migrationDatabaseUrl: string;
   redisUrl?: string;
   oidc?: OidcConfig;
   mqttUrl?: string;
@@ -156,8 +157,8 @@ function validateConnection(
   if (name === 'REDIS_URL' && !password.trim()) {
     fail('REDIS_URL must include a password in production');
   }
-  if (name === 'DATABASE_URL' && password === 'societyos') {
-    fail('DATABASE_URL still contains the development password');
+  if ((name === 'DATABASE_URL' || name === 'MIGRATION_DATABASE_URL') && password === 'societyos') {
+    fail(`${name} still contains the development password`);
   }
   return url;
 }
@@ -250,6 +251,8 @@ export function loadEnv(): AppEnv {
   const webUrl = httpUrl('WEB_URL', 'http://localhost:3000', isProduction);
   const appBaseUrl = httpUrl('APP_BASE_URL', webUrl, isProduction);
   const databaseUrl = str('DATABASE_URL');
+  const configuredMigrationDatabaseUrl = process.env.MIGRATION_DATABASE_URL?.trim() || undefined;
+  const migrationDatabaseUrl = configuredMigrationDatabaseUrl ?? databaseUrl;
   const redisUrl = process.env.REDIS_URL?.trim() || undefined;
   const mqttUrl = process.env.MQTT_URL?.trim() || undefined;
   const mqttUsername = process.env.MQTT_USERNAME?.trim() || undefined;
@@ -267,7 +270,25 @@ export function loadEnv(): AppEnv {
     if (process.env.POSTGRES_PASSWORD?.trim() === 'societyos') {
       fail('POSTGRES_PASSWORD still contains the development password');
     }
-    validateConnection('DATABASE_URL', databaseUrl, ['postgresql:', 'postgres:']);
+    const app = validateConnection('DATABASE_URL', databaseUrl, ['postgresql:', 'postgres:']);
+    const owner = validateConnection('MIGRATION_DATABASE_URL', configuredMigrationDatabaseUrl, ['postgresql:', 'postgres:']);
+    if (!owner) {
+      logger.warn(
+        'MIGRATION_DATABASE_URL is not set, so migrations and the API share DATABASE_URL. Row-level ' +
+          'security is not enforced while DATABASE_URL connects as the table owner (docs/RLS.md).',
+      );
+    } else if (app) {
+      const target = (url: URL) => `${url.host}${url.pathname}?schema=${url.searchParams.get('schema') ?? 'public'}`;
+      if (target(owner) !== target(app)) {
+        fail('MIGRATION_DATABASE_URL must point at the same database and schema as DATABASE_URL');
+      }
+      if (decodeURIComponent(owner.username) === decodeURIComponent(app.username)) {
+        logger.warn(
+          'DATABASE_URL and MIGRATION_DATABASE_URL use the same role. Row-level security is not enforced ' +
+            'until DATABASE_URL connects as the non-owner app role (docs/RLS.md).',
+        );
+      }
+    }
     validateConnection('REDIS_URL', redisUrl, ['redis:', 'rediss:']);
     const broker = validateConnection('MQTT_URL', mqttUrl, ['mqtt:', 'mqtts:']);
     if (broker && (broker.username || broker.password || !mqttUsername || !mqttPassword?.trim())) {
@@ -378,6 +399,7 @@ export function loadEnv(): AppEnv {
     isProduction,
     port: int('API_PORT', 4000),
     databaseUrl,
+    migrationDatabaseUrl,
     redisUrl,
     oidc: oidcConfig(isProduction, webUrl, redisUrl),
     mqttUrl,

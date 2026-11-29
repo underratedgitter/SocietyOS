@@ -1,6 +1,7 @@
 import { gateCommandOutcomes } from './metrics';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from './prisma.service';
+import { runWithRlsBypass } from './rls-context';
 import { getEnv } from '../config';
 import { lockBiometricSociety, removeBiometrics } from '../privacy/biometric-privacy';
 import { retentionCutoffs, TOMBSTONE } from '../privacy/privacy-policy';
@@ -29,7 +30,12 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer);
   }
 
-  async sweep(): Promise<void> {
+  /** Expiry and retention span every society, so the sweep runs as an RLS bypass. */
+  sweep(): Promise<void> {
+    return runWithRlsBypass('MAINTENANCE_SWEEP', () => this.sweepAllSocieties());
+  }
+
+  private async sweepAllSocieties(): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {

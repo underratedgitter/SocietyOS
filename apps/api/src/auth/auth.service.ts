@@ -5,6 +5,7 @@ import * as jwt from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../common/prisma.service';
 import { AppException } from '../common/app.exception';
+import { RlsBypass } from '../common/rls-context';
 import {
   constantTimeEqual, decryptSecret, encryptSecret, generateTemporaryPassword, randomToken, sha256,
 } from '../common/crypto.util';
@@ -48,6 +49,7 @@ const BCRYPT_ROUNDS = 12;
 export class AuthService {
   constructor(private readonly prisma: PrismaService) {}
 
+  @RlsBypass('AUTH_SIGN_IN')
   async login(
     email: string,
     password: string,
@@ -62,6 +64,7 @@ export class AuthService {
     return this.completePrimarySignIn(user, userAgent);
   }
 
+  @RlsBypass('AUTH_SIGN_IN')
   async loginWithOidc(identity: OidcIdentityClaims, userAgent?: string) {
     return this.prisma.$transaction(async (tx) => {
       const link = await tx.oidcIdentity.findUnique({
@@ -114,6 +117,7 @@ export class AuthService {
     return { ...tokens, user: this.toSafeUser(user) };
   }
 
+  @RlsBypass('AUTH_SIGN_IN')
   async verifyMfa(claims: MfaChallengeClaims, code: string, userAgent?: string) {
     const user = await this.prisma.user.findUnique({ where: { id: claims.userId } });
     if (!user) throw AppException.unauthorized('INVALID_MFA_CHALLENGE', 'Sign in again to continue');
@@ -189,6 +193,7 @@ export class AuthService {
     return { ...tokens, user: this.toSafeUser(user), recoveryCodes };
   }
 
+  @RlsBypass('PLATFORM_MFA_RESET')
   async resetMfa(actor: { sub: string; isPlatformAdmin: boolean }, userId: string) {
     if (!actor.isPlatformAdmin) {
       throw AppException.forbidden('PLATFORM_ADMIN_REQUIRED', 'Only platform administrators can reset MFA');
@@ -219,6 +224,7 @@ export class AuthService {
     return { ok: true };
   }
 
+  @RlsBypass('AUTH_SESSION')
   async refresh(refreshToken: string, userAgent?: string) {
     if (!refreshToken || refreshToken.length > 512) {
       throw AppException.unauthorized('INVALID_SESSION', 'Session is invalid or expired');
@@ -273,6 +279,7 @@ export class AuthService {
     return { ok: true };
   }
 
+  @RlsBypass('AUTH_SESSION')
   async changePassword(userId: string, currentPassword: string, newPassword: string, enrollmentId?: string) {
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user) throw AppException.unauthorized('INVALID_SESSION');
@@ -308,6 +315,7 @@ export class AuthService {
     return { ...tokens, user: this.toSafeUser(updated) };
   }
 
+  @RlsBypass('AUTH_SESSION')
   async me(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },

@@ -106,6 +106,8 @@ services:
       ENABLE_SWAGGER: "false"
       DOTENV_CONFIG_PATH: /run/secrets/api_config
       # Prisma CLI runs in its own Node process and does not import app config.
+      # api_config holds DATABASE_URL (the non-owner app role the API serves as) and
+      # MIGRATION_DATABASE_URL (the owner that migrations run as); see docs/RLS.md.
       NODE_OPTIONS: --require=dotenv/config
     secrets: [api_config]
     security_opt: ["no-new-privileges:true"]

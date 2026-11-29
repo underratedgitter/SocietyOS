@@ -13,7 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  DATABASE_URL: postgresql://societyos:societyos@localhost:5432/societyos?schema=public
+  DATABASE_URL: postgresql://societyos_app:societyos_app_ci_password@localhost:5432/societyos?schema=public
+  MIGRATION_DATABASE_URL: postgresql://societyos:societyos@localhost:5432/societyos?schema=public
   REDIS_URL: redis://localhost:6379
   MQTT_URL: mqtt://localhost:1883
   MQTT_TEST_URL: mqtt://localhost:1883
@@ -77,9 +78,27 @@ jobs:
         run: pnpm --filter @societyos/api exec prisma generate
 
       - name: Apply migrations
+        env:
+          DATABASE_URL: ${{ env.MIGRATION_DATABASE_URL }}
         run: pnpm --filter @societyos/api db:deploy
 
+      # The API, its e2e suite and the browser tests connect as this non-owner role,
+      # so row-level security applies to them (docs/RLS.md).
+      - name: Create the RLS application role
+        run: |
+          umask 077
+          printf '%s\n' societyos > "$RUNNER_TEMP/owner_password"
+          printf '%s\n' societyos_app_ci_password > "$RUNNER_TEMP/app_password"
+          # psql comes from the same pinned image as the database service.
+          docker run --rm --network host \
+            -v "$PWD/infrastructure/scripts:/scripts:ro" -v "$RUNNER_TEMP:/secrets:ro" \
+            -e PGHOST=localhost -e PGPORT=5432 -e POSTGRES_USER=societyos -e POSTGRES_DB=societyos \
+            -e OWNER_PASSWORD_FILE=/secrets/owner_password -e APP_DB_PASSWORD_FILE=/secrets/app_password \
+            postgres:17.11-alpine3.24 sh /scripts/setup-postgres-app-role.sh
+
       - name: Seed demo data
+        env:
+          DATABASE_URL: ${{ env.MIGRATION_DATABASE_URL }}
         run: pnpm --filter @societyos/api db:seed
 
       - name: Lint
@@ -118,7 +137,11 @@ jobs:
         run: |
           pnpm --filter @societyos/api start > societyos-api.log 2>&1 &
           for attempt in $(seq 1 60); do
-            if curl -fsS http://localhost:4000/api/v1/healthz >/dev/null; then exit 0; fi
+            if curl -fsS http://localhost:4000/api/v1/healthz >/dev/null; then
+              # The browser tests must run against a connection that RLS applies to.
+              grep -q 'RLS: enforced for database role' societyos-api.log && exit 0
+              break
+            fi
             sleep 2
           done
           cat societyos-api.log

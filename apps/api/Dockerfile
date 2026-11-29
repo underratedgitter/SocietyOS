@@ -41,6 +41,8 @@ WORKDIR /app/apps/api
 EXPOSE 4000
 
 # Migrations are idempotent and run once per container start before serving.
+# They run as the table owner (MIGRATION_DATABASE_URL); the API then serves as
+# the app role in DATABASE_URL (docs/RLS.md).
 # `exec` makes node PID 1 so SIGTERM reaches Nest's shutdown hooks instead of
 # being swallowed by sh (which would force a SIGKILL after the stop timeout).
-CMD ["sh", "-c", "node -e \"require('./dist/config').getEnv()\" && node_modules/.bin/prisma migrate deploy && exec node dist/main.js"]
+CMD ["sh", "-c", "node dist/cli/migrate.js && exec node dist/main.js"]

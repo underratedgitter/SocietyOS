@@ -3,6 +3,8 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import * as mqtt from 'mqtt';
 import { GateCommandType, GateState } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
+import { getRlsSocietyId, runWithSociety } from '../common/rls-context';
+import { ownerSocietyId } from '../common/tenant-scope';
 import { getEnv } from '../config';
 import {
   AckSignature,
@@ -98,7 +100,13 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
    */
   async publishCommand(commandId: string): Promise<{ topic: string; payload: SignableCommand & { signature: string } }> {
     if (!this.client || !this.connectedFlag) throw new Error('MQTT_BROKER_UNAVAILABLE');
+    // Callers run in the command's society already; anything else resolves it from the command.
+    const societyId = getRlsSocietyId() ?? await ownerSocietyId(this.prisma, 'gateCommand', commandId);
+    if (!societyId) throw new Error('COMMAND_NOT_FOUND');
+    return runWithSociety(societyId, () => this.publishScoped(commandId));
+  }
 
+  private async publishScoped(commandId: string): Promise<{ topic: string; payload: SignableCommand & { signature: string } }> {
     const command = await this.prisma.gateCommand.findUnique({
       where: { id: commandId },
       include: {
@@ -188,9 +196,11 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     try {
-      if (parsed.kind === 'acknowledgements') await this.onAcknowledgement(parsed, body);
-      else if (parsed.kind === 'events') await this.onDeviceEvent(parsed, body);
-      else if (parsed.kind === 'health') await this.onHealth(parsed, body);
+      await runWithSociety(parsed.societyId, async () => {
+        if (parsed.kind === 'acknowledgements') await this.onAcknowledgement(parsed, body);
+        else if (parsed.kind === 'events') await this.onDeviceEvent(parsed, body);
+        else if (parsed.kind === 'health') await this.onHealth(parsed, body);
+      });
     } catch (error) {
       this.logger.error(`MQTT handling failed on ${topic}: ${String(error)}`);
     }
