@@ -179,6 +179,7 @@ model User {
   biometricTemplates BiometricTemplate[]
   biometricIdentities BiometricIdentity[]
   pushTokens     PushDeviceToken[]
+  pollVotes PollVote[]
 }
 
 model Session {
@@ -222,6 +223,8 @@ model Society {
   biometricTemplates BiometricTemplate[]
   biometricIdentities BiometricIdentity[]
   credentials VisitorPassCredential[]
+  polls Poll[]
+  expenses SocietyExpense[]
 }
 
 model SocietyMembership {
@@ -249,6 +252,7 @@ model Building {
 
   society Society @relation(fields: [societyId], references: [id], onDelete: Cascade)
   flats   Flat[]
+  polls Poll[]
 
   @@index([societyId])
 }
@@ -808,3 +812,67 @@ model PushDeviceToken {
   @@map("push_device_tokens")
 }
 
+
+enum PollAudience {
+  SOCIETY
+  BUILDING
+  OWNERS
+}
+
+enum PollMode {
+  SINGLE
+  MULTIPLE
+}
+
+model Poll {
+  id          String       @id @default(uuid()) @db.Uuid
+  societyId   String       @map("society_id") @db.Uuid
+  buildingId  String?      @map("building_id") @db.Uuid
+  question    String
+  options     String[]
+  mode        PollMode
+  audience    PollAudience
+  liveResults Boolean      @default(false) @map("live_results")
+  opensAt     DateTime     @map("opens_at") @db.Timestamptz(6)
+  closesAt    DateTime     @map("closes_at") @db.Timestamptz(6)
+  closedAt    DateTime?    @map("closed_at") @db.Timestamptz(6)
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  society  Society    @relation(fields: [societyId], references: [id], onDelete: Cascade)
+  building Building?  @relation(fields: [buildingId], references: [id], onDelete: Cascade)
+  votes    PollVote[]
+
+  @@index([societyId, createdAt, id])
+  @@index([buildingId])
+  @@map("polls")
+}
+
+model PollVote {
+  pollId  String @map("poll_id") @db.Uuid
+  userId  String @map("user_id") @db.Uuid
+  choices Int[]
+
+  poll Poll @relation(fields: [pollId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@id([pollId, userId])
+  @@index([userId])
+  @@map("poll_votes")
+}
+
+model SocietyExpense {
+  id               String   @id @default(uuid()) @db.Uuid
+  societyId        String   @map("society_id") @db.Uuid
+  category         String
+  amountMinor      Int      @map("amount_minor")
+  expenseDate      DateTime @map("expense_date") @db.Date
+  vendor           String
+  notes            String?
+  receiptReference String?  @map("receipt_reference")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  society Society @relation(fields: [societyId], references: [id], onDelete: Cascade)
+
+  @@index([societyId, expenseDate, id])
+  @@map("society_expenses")
+}

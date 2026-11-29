@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Ban,
   Bell,
+  BarChart3,
+  Wallet,
   Building2,
   Check,
   Cpu,
@@ -79,12 +81,17 @@ import {
 import { SocietySettings } from '@/components/admin/settings';
 import { BiometricIdentities } from '@/components/admin/biometric-ids';
 
+import { Polls } from '@/components/polls';
+import { Expenses } from '@/components/expenses';
+
 const NAV: NavItem[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'passes', label: 'Visitor passes', icon: Ticket },
   { id: 'announcements', label: 'Circulars', icon: Bell },
   { id: 'helpdesk', label: 'Helpdesk', icon: Wrench },
   { id: 'amenities', label: 'Amenities', icon: Calendar },
+  { id: 'polls', label: 'Polls', icon: BarChart3 },
+  { id: 'expenses', label: 'Expenses', icon: Wallet },
   { id: 'billing', label: 'Maintenance billing', icon: CreditCard },
   { id: 'residents', label: 'Residents', icon: Users },
   { id: 'staff', label: 'Security team', icon: Shield },
@@ -390,17 +397,21 @@ function AdminWorkspace() {
                         ? 'Reserve and manage community clubhouses, courts, and shared halls.'
                         : tab === 'billing'
                           ? 'Generate society dues, monitor collections, and track unit invoices.'
-                  : tab === 'residents'
-                    ? 'The people who call this society home, and the flats they are linked to.'
-                    : tab === 'staff'
-                      ? 'Administrators and guards who can operate the gates.'
-                      : tab === 'buildings'
-                        ? 'The physical structure that passes, residents and gate policy are anchored to.'
-                        : tab === 'devices'
-                          ? 'Controllers, gate assignments and credential rotation.'
-                          : tab === 'logs'
-                            ? 'Every access decision and administrative action is append-only.'
-                            : 'Policy is enforced server-side. Changes apply to new passes and approvals.'}
+                          : tab === 'polls'
+                            ? 'Schedule polls and review results.'
+                            : tab === 'expenses'
+                              ? 'Record expenses and review monthly finances.'
+                              : tab === 'residents'
+                                ? 'The people who call this society home, and the flats they are linked to.'
+                                : tab === 'staff'
+                                  ? 'Administrators and guards who can operate the gates.'
+                                  : tab === 'buildings'
+                                    ? 'The physical structure that passes, residents and gate policy are anchored to.'
+                                    : tab === 'devices'
+                                      ? 'Controllers, gate assignments and credential rotation.'
+                                      : tab === 'logs'
+                                        ? 'Every access decision and administrative action is append-only.'
+                                        : 'Policy is enforced server-side. Changes apply to new passes and approvals.'}
             </p>
           </div>
           <div className="head-actions">
@@ -487,6 +498,10 @@ function AdminWorkspace() {
           <AdminAmenitiesManager societyId={societyId} />
         ) : tab === 'billing' ? (
           <AdminInvoicesManager societyId={societyId} flats={flatOptions} />
+        ) : tab === 'polls' && societyId ? (
+          <Polls key={societyId} societyId={societyId} buildings={data.buildings} />
+        ) : tab === 'expenses' && activeSociety ? (
+          <Expenses key={societyId} societyId={societyId} timezone={timezone} admin />
         ) : tab === 'residents' ? (
           <>
             <ResidentsTab

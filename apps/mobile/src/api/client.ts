@@ -1,3 +1,4 @@
+import type { CursorPage, ExpenseSummary, PollView } from '../../../../packages/shared-types/src';
 import type {
   AccessPoint,
   Announcement,
@@ -508,6 +509,14 @@ export const api = {
 
   async getAccessPoints(flatId: string): Promise<AccessPoint[]> {
     return request<AccessPoint[]>(`/flats/${flatId}/access-points`);
+  },
+
+  async listPolls(societyId: string, flatId: string, cursor?: string): Promise<CursorPage<PollView>> {
+    return request(`/societies/${societyId}/flats/${flatId}/polls${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
+  },
+
+  async expenseSummary(societyId: string, month: string): Promise<ExpenseSummary> {
+    return request(`/societies/${societyId}/expenses/summary?month=${encodeURIComponent(month)}`);
   },
 
   async listAnnouncements(societyId: string): Promise<Announcement[]> {

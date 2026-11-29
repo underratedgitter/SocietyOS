@@ -14,11 +14,13 @@ import type { Announcement } from '../api/types';
 import { NoticeCard } from '../components/NoticeCard';
 import { useAuth } from '../context/AuthContext';
 import { colors } from '../styles/theme';
+import { CommunityReports } from './CommunityReports';
 
 type NoticeCategoryFilter = 'ALL' | 'EMERGENCY' | 'MAINTENANCE' | 'EVENT' | 'GENERAL';
 
 export function NoticesScreen() {
-  const { session, selectedSociety } = useAuth();
+  const { session, selectedSociety, selectedFlat } = useAuth();
+  const [reportsOpen, setReportsOpen] = useState(false);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   // Read via ref so the loader isn't recreated (and re-fired) whenever the list length changes.
   const announcementsCountRef = useRef(0);
@@ -129,6 +131,19 @@ export function NoticesScreen() {
             Official announcements, maintenance schedules, and safety advisories for {selectedSociety?.name || 'your society'}.
           </Text>
         </View>
+
+        {selectedFlat && selectedSociety && (
+          <>
+            <TouchableOpacity accessibilityRole="button" accessibilityState={{ expanded: reportsOpen }}
+              style={styles.filterChip} onPress={() => setReportsOpen(!reportsOpen)}>
+              <Text style={styles.filterChipText}>{reportsOpen ? 'Hide polls and finances' : 'View polls and finances'}</Text>
+            </TouchableOpacity>
+            {reportsOpen && (
+              <CommunityReports key={`${scopeId}|${selectedFlat.id}`} societyId={societyId}
+                flatId={selectedFlat.id} timezone={selectedSociety.timezone} />
+            )}
+          </>
+        )}
 
         {/* Filter Chips */}
         <ScrollView
