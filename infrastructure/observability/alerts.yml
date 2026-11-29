@@ -1,0 +1,72 @@
+groups:
+  - name: societyos
+    rules:
+      - alert: SocietyOSApiDown
+        expr: up{job="societyos-api"} == 0 or absent(up{job="societyos-api"})
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: SocietyOS API metrics are unreachable. Check public liveness and the API container.
+      - alert: SocietyOSHigh5xxRate
+        expr: |
+          sum(rate(societyos_http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(societyos_http_requests_total[5m])) > 0.05
+          and sum(increase(societyos_http_requests_total{status=~"5.."}[5m])) >= 5
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: More than 5% of API responses are 5xx.
+      - alert: SocietyOSHighP95Latency
+        expr: |
+          histogram_quantile(0.95, sum by (le, route) (
+            rate(societyos_http_request_duration_seconds_bucket{route!="unmatched"}[5m])
+          )) > 0.75
+          and on (route) sum by (route) (increase(societyos_http_request_duration_seconds_count[5m])) >= 20
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "API route {{ $labels.route }} is above 750ms p95."
+      - alert: SocietyOSGateCommandFailures
+        expr: |
+          sum(rate(societyos_gate_command_outcomes_total{outcome=~"failed|expired"}[5m]))
+            / sum(rate(societyos_gate_command_outcomes_total[5m])) > 0.10
+          and sum(increase(societyos_gate_command_outcomes_total{outcome=~"failed|expired"}[5m])) >= 3
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: More than 10% of observed terminal gate command outcomes failed or expired.
+      - alert: SocietyOSMqttDisconnected
+        expr: societyos_mqtt_connected == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: The API is disconnected from MQTT. Check the broker and a known gate.
+      - alert: SocietyOSOutboxBacklog
+        expr: |
+          societyos_notification_outbox_depth{status="pending"} > 100
+          or societyos_notification_outbox_depth{status="failed"} > 50
+          or societyos_notification_outbox_up == 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: Notification backlog, dead letters, or a failed outbox probe needs investigation.
+      - alert: SocietyOSRedisDegraded
+        expr: |
+          societyos_redis_ready == 0
+          or sum by (instance, job) (rate(societyos_rate_limit_redis_fallbacks_total[5m])) > 0
+        for: 2m
+        labels: {severity: warning}
+        annotations:
+          summary: Redis rate limiting is degraded. Authentication can fail closed.
+      - alert: SocietyOSPostgresDown
+        expr: societyos_postgres_up == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: The API cannot query PostgreSQL.
+      - alert: SocietyOSAlertmanagerDown
+        expr: up{job="alertmanager"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: Alertmanager is unavailable. Check the receiver from outside this stack.

@@ -1,3 +1,4 @@
+import { gateCommandOutcomes } from './metrics';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { PrismaService } from './prisma.service';
 import { getEnv } from '../config';
@@ -35,6 +36,7 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
         where: { status: { in: ['ISSUED', 'ACKNOWLEDGED'] }, expiresAt: { lt: now } },
         data: { status: 'EXPIRED' },
       });
+      gateCommandOutcomes.labels('expired').inc(expiredCommands.count);
       if (expiredCommands.count > 0) {
         try {
           await this.prisma.securityAlert.create({

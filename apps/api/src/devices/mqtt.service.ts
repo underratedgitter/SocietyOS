@@ -1,3 +1,4 @@
+import { gateCommandOutcomes } from '../common/metrics';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import * as mqtt from 'mqtt';
 import { GateCommandType, GateState } from '@prisma/client';
@@ -270,10 +271,11 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
 
     const now = new Date();
     if (command.expiresAt <= now) {
-      await this.prisma.gateCommand.updateMany({
+      const expired = await this.prisma.gateCommand.updateMany({
         where: { id: commandId, status: { in: ['ISSUED', 'ACKNOWLEDGED'] } },
         data: { status: 'EXPIRED' },
       });
+      gateCommandOutcomes.labels('expired').inc(expired.count);
       return;
     }
     const data =
@@ -287,7 +289,7 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
               ...(gateState ? { gateStateAtExec: gateState as GateState } : {}),
             }
           : { status: 'ACKNOWLEDGED' as const, ackAt: now };
-    await this.prisma.gateCommand.updateMany({
+    const changed = await this.prisma.gateCommand.updateMany({
       where: {
         id: commandId,
         deviceId: parsed.deviceId,
@@ -296,6 +298,8 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
       },
       data,
     });
+    if (data.status === 'EXECUTED') gateCommandOutcomes.labels('executed').inc(changed.count);
+    if (data.status === 'FAILED') gateCommandOutcomes.labels('failed').inc(changed.count);
   }
 
   private async onDeviceEvent(parsed: ParsedDeviceTopic, body: Record<string, unknown>): Promise<void> {

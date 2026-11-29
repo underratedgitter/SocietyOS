@@ -1,3 +1,4 @@
+import { redisFallbacks } from './metrics';
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import Redis from 'ioredis';
 import { getEnv } from '../config';
@@ -87,9 +88,11 @@ export class RateLimitService implements OnModuleInit, OnModuleDestroy {
       }
     }
     if (this.failClosed && opts.failClosed) {
+      redisFallbacks.labels('fail_closed').inc();
       this.logger.error('redis unavailable in production; denying fail-closed rate-limited request');
       return { allowed: false, count: 0, limit };
     }
+    redisFallbacks.labels('memory').inc();
     return this.hitMemory(key, limit, windowSec);
   }
 

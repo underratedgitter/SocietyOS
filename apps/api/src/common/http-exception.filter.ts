@@ -61,6 +61,8 @@ export function redactPath(path: string): string {
 export class HttpExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(HttpExceptionFilter.name);
 
+  constructor(private readonly structuredRequestLogging = false) {}
+
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
@@ -91,11 +93,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
           if (record.details !== undefined) details = record.details;
         }
       }
-      if (status >= 500) {
+      if (!this.structuredRequestLogging && status >= 500) {
         code = 'INTERNAL_ERROR';
         message = 'An unexpected error occurred';
         details = undefined;
-      } else if (status === HttpStatus.TOO_MANY_REQUESTS) {
+      } else if (!this.structuredRequestLogging && status === HttpStatus.TOO_MANY_REQUESTS) {
         code = code === 'INTERNAL_ERROR' ? 'RATE_LIMIT_EXCEEDED' : code;
         message = message === 'An unexpected error occurred'
           ? 'Too many requests. Try again later.'
@@ -125,12 +127,12 @@ export class HttpExceptionFilter implements ExceptionFilter {
       ({ code, message } = describeClientHttpError(status));
     }
 
-    if (status >= 500) {
+    if (!this.structuredRequestLogging && status >= 500) {
       this.logger.error(
         `${request.method} ${redactPath(request.path)} -> ${status} ${code} (${requestId})`,
         exception instanceof Error ? exception.stack : String(exception),
       );
-    } else if (status === HttpStatus.TOO_MANY_REQUESTS) {
+    } else if (!this.structuredRequestLogging && status === HttpStatus.TOO_MANY_REQUESTS) {
       this.logger.warn(`${request.method} ${redactPath(request.path)} -> 429 ${code} (${requestId})`);
     }
 
