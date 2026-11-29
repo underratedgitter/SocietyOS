@@ -83,8 +83,9 @@ chmod 600 infrastructure/docker/redis/password
 # REDIS_URL=redis://:<contents of the password file>@redis:6379
 ```
 
-If the two disagree the API logs `NOAUTH`/`WRONGPASS`, `readyz` reports
-`redis: degraded` and rate limiting silently falls back to per-process memory.
+With production rate limiting enabled, an authentication error blocks API
+startup. If Redis fails after startup, `readyz` reports `redis: degraded`.
+Authentication limits fail closed and gate verification uses per-process counters.
 
 Keep `.env.production` out of git (it is ignored). Back it up in your secret
 manager; losing `CREDENTIAL_HMAC_KEY` invalidates every issued credential hash,
@@ -104,7 +105,7 @@ unreadable.
 | `CREDENTIAL_HMAC_KEY` | yes | Keyed hash for PIN/QR credentials (32+ chars) |
 | `CREDENTIAL_HMAC_KEY_ID` | no | Key version stored with each hash; default `v1` |
 | `DEVICE_SECRET_ENC_KEY` | recommended | Base64 32-byte key that encrypts device command secrets |
-| `REDIS_URL` | yes (prod stack) | `redis://:<password>@redis:6379`; password must match `infrastructure/docker/redis/password`. Unset or wrong falls back to per-process rate limiting |
+| `REDIS_URL` | yes (prod stack) | `redis://:<password>@redis:6379`; password must match `infrastructure/docker/redis/password`. Missing or invalid configuration blocks startup with production rate limiting enabled |
 | `MQTT_URL` | no | Broker URL, e.g. `mqtt://mosquitto:1883`; devices degrade without it |
 | `MQTT_USERNAME` / `MQTT_PASSWORD` | with MQTT | Broker identity for the API |
 | `MQTT_TLS_REJECT_UNAUTHORIZED` | no | Set `false` only for a self-signed broker certificate |
@@ -253,8 +254,9 @@ Example cron entry (cron has a minimal `PATH`, so make sure `docker` is on it):
 15 2 * * * cd /opt/societyos && BACKUP_DIR=/var/backups/societyos RETENTION_DAYS=30 /bin/sh infrastructure/scripts/backup-postgres.sh >> /var/log/societyos-backup.log 2>&1
 ```
  Schedule it from cron or a systemd timer and
-copy dumps off the host. Redis is a cache and Mosquitto persistence only holds
-in-flight broker state, so PostgreSQL is the only data that must be backed up.
+copy dumps to encrypted off-host storage. Retain the configuration and
+cryptographic keys in the secret manager alongside the database recovery plan.
+Redis and Mosquitto data volumes are disposable.
 
 Restore is destructive and guarded:
 
@@ -309,8 +311,8 @@ The pilot stack is deliberately single-instance:
   distributed lock before running several replicas.
 - MQTT subscriptions assume one API consumer. Multiple replicas would each
   receive acknowledgements; make ack handling idempotent or dedicate a worker.
-- Rate limiting uses Redis when configured and a per-process memory limiter
-  otherwise; always set `REDIS_URL` when scaling.
+- Production rate limiting requires Redis at startup. A later outage denies
+  authentication requests and leaves per-process limits for gate verification.
 - Sessions, idempotency records and passes live in PostgreSQL, so they are
   already shared.
 

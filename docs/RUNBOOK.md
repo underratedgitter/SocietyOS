@@ -25,8 +25,8 @@ never paste their values into an incident channel.
 3. Read the `components` object in `readyz`:
    - `database: down` → API returns `503`; all writes fail. Go to
      [PostgreSQL unavailable](#postgresql-unavailable).
-   - `redis: degraded` → rate limiting is per-process and less strict. Gate
-     verification still works.
+   - `redis: degraded` → authentication limits fail closed. Gate verification
+     continues with per-process limits.
    - `mqtt: degraded` → guard and kiosk verification still work, but device
      verification returns `CONTROLLER_UNAVAILABLE` and no gate opens.
 4. Correlate a failing request by `x-request-id` from the browser response with
@@ -204,10 +204,12 @@ reachable.
 
 ## Redis outage
 
-Redis only backs rate limiting. The API logs a warning and falls back to the
-in-process limiter, then reconnects automatically.
+Redis backs rate limiting. Production startup requires a successful Redis
+connection. If an established connection fails, the API retries it.
+Authentication requests fail closed during the outage, while gate verification
+uses per-process limits.
 
-- Expect weaker cross-replica limits if you run more than one API instance.
+- Expect weaker cross-replica gate limits if you run more than one API instance.
 - Do not restart the API just for Redis. Restart Redis when convenient:
 
   ```bash
@@ -227,16 +229,18 @@ in-process limiter, then reconnects automatically.
    Mosquitto `passwd`/`acl` files from the secret manager. The Mosquitto files
    must be owned by uid 1883 with mode 600; regenerate them with
    `generate-mqtt-credentials.sh` if ownership was lost in transit.
-3. Start PostgreSQL only, restore the dump, then start the rest:
+3. Start PostgreSQL and wait until it is healthy. Set `DUMP` to the verified
+   archive. The restore script restarts the application services and their
+   dependencies after the database transaction commits. Start the proxy last.
 
    ```bash
-   sos up -d postgres
-   CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh backups/societyos-<stamp>.dump
-   sos up -d
+   sos up -d --wait postgres
+   CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh "$DUMP"
+   sos up -d --wait
    ```
 
-   The restore runs in one transaction: on error it rolls back, prints the
-   failure and leaves `api`/`web` stopped.
+   If the database transaction fails, it rolls back and leaves `api` and
+   `web` stopped.
 4. Verify `/healthz`, `/api/v1/readyz`, sign-in, one pass issuance and one
    guard verification.
 5. Reissue device credentials if `DEVICE_SECRET_ENC_KEY` was lost; stored device
