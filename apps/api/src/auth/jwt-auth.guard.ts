@@ -7,6 +7,7 @@ import { parseCookies } from '../common/crypto.util';
 import { getEnv } from '../config';
 import { ACCESS_COOKIE } from './auth.constants';
 import { DeviceProtocol } from '@prisma/client';
+import { requiresMfa, verifiedEnrollment } from './mfa-policy';
 
 export interface JwtUser {
   sub: string;
@@ -19,6 +20,7 @@ export interface JwtUser {
 export interface AuthedRequest extends Request {
   user?: JwtUser;
   authSource?: 'bearer' | 'cookie';
+  authMfaEnrollmentId?: string;
   membership?: { societyId: string; role: string };
   flat?: { id: string; societyId: string };
   device?: { id: string; deviceUid: string; societyId: string; name: string; protocol: DeviceProtocol };
@@ -87,6 +89,7 @@ export class JwtAuthGuard implements CanActivate {
       where: { id: payload.sid },
       select: {
         userId: true,
+        mfaEnrollmentId: true,
         revokedAt: true,
         expiresAt: true,
         user: {
@@ -96,7 +99,8 @@ export class JwtAuthGuard implements CanActivate {
             name: true,
             isPlatformAdmin: true,
             mustChangePassword: true,
-            memberships: { where: { status: 'ACTIVE' }, select: { id: true }, take: 1 },
+            mfaEnrollmentId: true,
+            memberships: { where: { status: 'ACTIVE' }, select: { role: true } },
           },
         },
       },
@@ -114,6 +118,11 @@ export class JwtAuthGuard implements CanActivate {
       throw AppException.forbidden('ACCOUNT_DISABLED', 'This account has no active society membership');
     }
 
+    const enrollmentId = verifiedEnrollment(user, session);
+    if (!enrollmentId && (session.mfaEnrollmentId || requiresMfa(user, user.memberships))) {
+      throw AppException.unauthorized('MFA_REQUIRED', 'Sign in again to verify your administrator account');
+    }
+    req.authMfaEnrollmentId = enrollmentId ?? undefined;
     req.user = {
       sub: user.id,
       email: user.email,

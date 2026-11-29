@@ -159,6 +159,11 @@ model User {
   passwordHash       String
   isPlatformAdmin    Boolean   @default(false)
   mustChangePassword Boolean   @default(false)
+  mfaSecret          String?
+  mfaEnrollmentId    String?   @db.Uuid
+  mfaLastStep        Int?
+  mfaRecoveryHashes  String[]  @default([])
+  mfaRevision        Int       @default(0)
   createdAt       DateTime  @default(now()) @db.Timestamptz(6)
   updatedAt       DateTime  @updatedAt @db.Timestamptz(6)
 
@@ -180,6 +185,7 @@ model Session {
   id               String   @id @default(uuid()) @db.Uuid
   userId           String   @db.Uuid
   refreshTokenHash String   @unique
+  mfaEnrollmentId  String?  @db.Uuid
   userAgent        String?
   expiresAt        DateTime @db.Timestamptz(6)
   createdAt        DateTime @default(now()) @db.Timestamptz(6)

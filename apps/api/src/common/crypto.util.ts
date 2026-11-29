@@ -48,15 +48,24 @@ export function parseCookies(header: string | undefined): Record<string, string>
 
 /** AES-256-GCM at rest protection for per-device command signing secrets. */
 export function encryptDeviceSecret(plaintext: string): string {
+  return encryptSecret(plaintext);
+}
+
+export function decryptDeviceSecret(payload: string): string {
+  return decryptSecret(payload);
+}
+
+export function encryptSecret(plaintext: string, context?: string): string {
   const key = getEnv().deviceSecretKey;
   const iv = randomBytes(12);
   const cipher = createCipheriv('aes-256-gcm', key, iv);
+  if (context) cipher.setAAD(Buffer.from(context));
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return Buffer.concat([iv, tag, encrypted]).toString('base64');
 }
 
-export function decryptDeviceSecret(payload: string): string {
+export function decryptSecret(payload: string, context?: string): string {
   const key = getEnv().deviceSecretKey;
   const raw = Buffer.from(payload, 'base64');
   if (raw.length < 29) throw new Error('Malformed encrypted device secret');
@@ -64,6 +73,7 @@ export function decryptDeviceSecret(payload: string): string {
   const tag = raw.subarray(12, 28);
   const encrypted = raw.subarray(28);
   const decipher = createDecipheriv('aes-256-gcm', key, iv);
+  if (context) decipher.setAAD(Buffer.from(context));
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
 }

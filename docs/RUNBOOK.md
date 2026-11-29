@@ -221,6 +221,58 @@ uses per-process limits.
   To rotate, write a new password to the file, update `REDIS_URL` to match, then
   `sos up -d --force-recreate redis api`.
 
+## Administrator two-step verification
+
+Platform administrators and users with an active society administrator role
+must complete two-step verification. Existing privileged sessions require a
+fresh sign-in after the migration, as do sessions promoted to an admin role.
+
+1. Sign in on the website. At first sign-in, scan the QR code in a TOTP
+   authenticator or enter the setup key manually. The authenticator uses SHA-1,
+   six digits and a 30-second period.
+2. Enter the current code. Save the ten one-time recovery codes in a password
+   manager before continuing. The setup screen is their only display.
+3. If prompted, change your temporary password before opening the admin
+   console. On later sign-ins, use a new authenticator code or one unused
+   recovery code. Keep the server and authenticator clocks synchronized.
+
+The setup or verification challenge expires after five minutes. Redis enforces
+verification limits in production. If a code was already accepted, wait for the
+next one. Complete administrator sign-in on the website when using a mobile
+device.
+
+### Reset an administrator's MFA
+
+1. Verify the account holder's identity using your established support process.
+   If they still have a recovery code, they can sign in with it.
+2. Have a second platform administrator sign in with MFA and send
+   `POST /api/v1/auth/mfa/reset/<target-user-uuid>` using their authenticated
+   session. Run this in the browser console on the signed-in SocietyOS site
+   and replace the placeholder with the verified UUID.
+
+   ```js
+   await fetch('/api/v1/auth/mfa/reset/<target-user-uuid>', { method: 'POST' })
+     .then((response) => response.status)
+   ```
+
+3. Confirm HTTP 200 and an `MFA_ADMIN_RESET` audit entry with the acting
+   administrator and target user. Reset revokes active sessions, pending
+   challenges and all previous recovery codes for that user.
+4. Ask the account holder to sign in again and enroll a new authenticator.
+
+Self-reset is blocked. A sole platform administrator who loses both the
+authenticator and all recovery codes needs an incident escalation. The
+bootstrap command is first-admin-only. Keep recovery codes accessible to their
+owner. If the deployment has additional platform administrators, keep their
+MFA enrollment and recovery codes current.
+
+TOTP keys use the application's AES-256-GCM encryption key
+(`DEVICE_SECRET_ENC_KEY`, or the configured credential key fallback).
+Preserve that key with database backups. Recovery codes are stored as hashes
+and can still be used if the authenticator encryption key is lost. Audit events
+also record enrollment, failed code verification and recovery-code use without
+including the code or key.
+
 ## Restore and disaster recovery
 
 1. Provision the host and check out the same revision.

@@ -86,9 +86,43 @@ describe('JwtAuthGuard session binding', () => {
       status: 403,
     });
 
-    const admin = build({ ...live(), user: user({ memberships: [], isPlatformAdmin: true }) });
+    const admin = build({
+      ...live(),
+      mfaEnrollmentId: SESSION_ID,
+      user: user({ memberships: [], isPlatformAdmin: true, mfaEnrollmentId: SESSION_ID }),
+    });
     await expect(admin.guard.canActivate(contextFor(request(accessToken({ sid: SESSION_ID }))))).resolves.toBe(true);
   });
+  it.each([
+    { isPlatformAdmin: true },
+    { memberships: [{ role: 'SOCIETY_ADMIN' }] },
+  ])('requires a verified enrollment on privileged sessions (%j)', async (role) => {
+    const requestWithSession = () => contextFor(request(accessToken({ sid: SESSION_ID })));
+    for (const mfaEnrollmentId of [null, 'stale-enrollment']) {
+      const { guard } = build({
+        ...live(), mfaEnrollmentId, user: user({ ...role, mfaEnrollmentId: SESSION_ID }),
+      });
+      await expect(guard.canActivate(requestWithSession())).rejects.toMatchObject({
+        code: 'MFA_REQUIRED',
+        status: 401,
+      });
+    }
+  });
+
+  it('cannot use an MFA challenge as a bearer access token', async () => {
+    const { guard, prisma } = build(live());
+    const challenge = accessToken({ typ: 'mfa', sid: SESSION_ID });
+    await expect(guard.canActivate(contextFor(request(challenge)))).rejects.toMatchObject({ status: 401 });
+    expect(prisma.session.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('rejects a session from a reset enrollment even after the user loses admin privileges', async () => {
+    const { guard } = build({ ...live(), mfaEnrollmentId: SESSION_ID, user: user({ mfaEnrollmentId: null }) });
+    await expect(guard.canActivate(contextFor(request(accessToken({ sid: SESSION_ID }))))).rejects.toMatchObject({
+      code: 'MFA_REQUIRED', status: 401,
+    });
+  });
+
 });
 
 describe('AuthService session-bound tokens', () => {
@@ -106,7 +140,7 @@ describe('AuthService session-bound tokens', () => {
     mustChangePassword: false,
   };
 
-  function build(activeMemberships: { id: string }[]) {
+  function build(activeMemberships: { id: string; role?: string }[]) {
     const calls: string[] = [];
     const tx = {
       session: {
@@ -163,4 +197,10 @@ describe('AuthService session-bound tokens', () => {
     await expect(service.refresh('refresh-token')).rejects.toMatchObject({ code: 'ACCOUNT_DISABLED', status: 403 });
     expect(calls).toEqual(['revoke', 'membership-check']);
   });
+  it('requires a new sign-in before rotating a session after promotion to society admin', async () => {
+    const { service, calls } = build([{ id: 'm-1', role: 'SOCIETY_ADMIN' }]);
+    await expect(service.refresh('refresh-token')).rejects.toMatchObject({ code: 'MFA_REQUIRED', status: 401 });
+    expect(calls).toEqual(['revoke', 'membership-check']);
+  });
+
 });

@@ -397,11 +397,14 @@ export const api = {
       expiresIn: number;
       accessToken?: string;
       refreshToken?: string;
-    }>('/auth/login', {
+    } | { mfaRequired: true }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password }),
       skipRefresh: true,
     });
+    if ('mfaRequired' in res) {
+      throw new ApiError('MFA_REQUIRED', 'This account requires two-step verification. Sign in on the SocietyOS website.', 403);
+    }
     if (res.accessToken) {
       setAuthTokens(res.accessToken, res.refreshToken ?? null);
     }
