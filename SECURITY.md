@@ -107,7 +107,7 @@ Treat them as risks to close before a public or multi-society rollout.
 - [ ] `NODE_ENV=production`, `WEB_URL` is HTTPS, `COOKIE_SECURE=true`.
 - [ ] Unique 32+ character `JWT_ACCESS_SECRET` and `CREDENTIAL_HMAC_KEY`;
       explicit 32-byte base64 `DEVICE_SECRET_ENC_KEY`.
-- [ ] `.env.production` mode `600`, outside git, backed up in a secret manager.
+- [ ] [Compose secret files](docs/DEPLOYMENT.md#1-configure-secrets) use mode `600`, stay outside git and are backed up in a secret manager.
 - [ ] Generated Mosquitto `passwd` and `acl` files mounted read-only; broker
       port not published to the host.
 - [ ] TLS terminated in front of Nginx; the internal HTTP listener is restricted
@@ -130,7 +130,7 @@ Treat them as risks to close before a public or multi-society rollout.
 | `CREDENTIAL_HMAC_KEY` / `_KEY_ID` | Existing PIN/QR hashes stop matching; plan a rehash or reissue window |
 | `DEVICE_SECRET_ENC_KEY` | Stored device command secrets cannot be decrypted; re-provision or rotate devices |
 | Device bearer token / command secret | Rotate per device in **Gates & devices**; pending commands expire immediately |
-| MQTT API password | Update `.env.production` and recreate `mosquitto` and `api` |
+| MQTT API password | Update the broker password file, `api_config` and `mqtt_health_options`, then recreate `mosquitto` and `api` |
 | MQTT device password | Update every controller; prefer per-device identities |
 | `NOTIFICATION_WEBHOOK_SECRET` | Update the receiver and API together; signatures change |
 

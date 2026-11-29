@@ -12,7 +12,11 @@ services:
   postgres:
     image: postgres:17.11-alpine3.24
     restart: unless-stopped
-    env_file: .env.production
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-societyos}
+      POSTGRES_DB: ${POSTGRES_DB:-societyos}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets: [postgres_password]
     # Docker's 64 MB /dev/shm default breaks parallel queries and large sorts.
     shm_size: 256mb
     security_opt: ["no-new-privileges:true"]
@@ -25,7 +29,7 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -35,10 +39,8 @@ services:
     image: redis:7.4.12-alpine3.21
     restart: unless-stopped
     # Auth is mandatory: every container on the network can reach Redis. The
-    # password comes from a secret file rather than env_file so Redis never
-    # receives the app's other secrets. REDIS_URL in .env.production must
-    # carry the same value. Going through docker-entrypoint.sh keeps the drop
-    # to the redis user.
+    # password comes from its own secret file. REDIS_URL in api_config must
+    # carry the same value. docker-entrypoint.sh drops to the redis user.
     secrets: [redis_password]
     command:
       - sh
@@ -73,7 +75,7 @@ services:
   mosquitto:
     image: eclipse-mosquitto:2.1.2-alpine
     restart: unless-stopped
-    env_file: .env.production
+    secrets: [mqtt_health_options]
     security_opt: ["no-new-privileges:true"]
     logging: *default-logging
     deploy:
@@ -87,15 +89,7 @@ services:
       - ./infrastructure/docker/mosquitto/acl:/mosquitto/config/acl:ro
       - mosquitto_data:/mosquitto/data
     healthcheck:
-      test:
-        - CMD-SHELL
-        - |-
-          set -eu
-          umask 077
-          options="$$(mktemp /dev/shm/mosquitto-health.XXXXXX)"
-          trap 'rm -f "$$options"' EXIT
-          printf '%s\n' "-u $$MQTT_USERNAME" "-P $$MQTT_PASSWORD" > "$$options"
-          mosquitto_pub -o "$$options" -h 127.0.0.1 -p 1883 -t society/healthcheck -m ok
+      test: ["CMD", "mosquitto_pub", "-o", "/run/secrets/mqtt_health_options", "-h", "127.0.0.1", "-p", "1883", "-t", "society/healthcheck", "-m", "ok"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -106,12 +100,14 @@ services:
       context: .
       dockerfile: apps/api/Dockerfile
     restart: unless-stopped
-    env_file: .env.production
-    # Non-secret values come from .env.production (see .env.production.example).
     environment:
       NODE_ENV: production
       API_PORT: "4000"
       ENABLE_SWAGGER: "false"
+      DOTENV_CONFIG_PATH: /run/secrets/api_config
+      # Prisma CLI runs in its own Node process and does not import app config.
+      NODE_OPTIONS: --require=dotenv/config
+    secrets: [api_config]
     security_opt: ["no-new-privileges:true"]
     logging: *default-logging
     deploy:
@@ -191,6 +187,12 @@ services:
     networks: [private]
 
 secrets:
+  api_config:
+    file: ./infrastructure/docker/secrets/api_config
+  postgres_password:
+    file: ./infrastructure/docker/secrets/postgres_password
+  mqtt_health_options:
+    file: ./infrastructure/docker/secrets/mqtt_health_options
   redis_password:
     # Generate with: openssl rand -hex 24 > infrastructure/docker/redis/password
     file: ./infrastructure/docker/redis/password

@@ -45,18 +45,33 @@ IPs, rate limits and secure-cookie decisions are correct.
 ## 1. Configure secrets
 
 ```bash
-cp .env.production.example .env.production
-chmod 600 .env.production
+umask 077
+mkdir -p infrastructure/docker/secrets infrastructure/docker/redis
+chmod 700 infrastructure/docker/secrets infrastructure/docker/redis
 ```
 
-Fill every value. Generate high-entropy secrets rather than inventing them:
+Create these files on the Compose host from your secret manager. Compose mounts
+each file read-only under `/run/secrets` in the service that needs it.
+
+| Host path | Contents | Permissions on a rootful Linux host |
+| --- | --- | --- |
+| `infrastructure/docker/secrets/api_config` | API `KEY=value` settings from the table below, in dotenv syntax | `600`, UID/GID `10001:10001` for the API user |
+| `infrastructure/docker/secrets/postgres_password` | PostgreSQL role password on one line | `600` |
+| `infrastructure/docker/secrets/mqtt_health_options` | Two lines, `-u societyos-api` and `-P <API MQTT password>` | `600` |
+| `infrastructure/docker/redis/password` | Redis password on one line | `600` |
+
+File-backed Compose secrets retain the source file's ownership and mode. After
+writing the files, set the API owner with
+`sudo chown 10001:10001 infrastructure/docker/secrets/api_config`. Keep the
+directories private and all secret files in the secret manager. Use fresh,
+high-entropy values for a new deployment.
 
 ```bash
 openssl rand -hex 32   # JWT_ACCESS_SECRET
 openssl rand -hex 32   # CREDENTIAL_HMAC_KEY
 openssl rand -base64 32 # DEVICE_SECRET_ENC_KEY (must decode to exactly 32 bytes)
 openssl rand -hex 24   # POSTGRES_PASSWORD
-openssl rand -hex 24   # Redis password (secret file + REDIS_URL, below)
+openssl rand -hex 24   # Redis password
 openssl rand -hex 24   # MQTT_API_PASSWORD
 openssl rand -hex 24   # MQTT_DEVICE_PASSWORD
 openssl rand -hex 32   # NOTIFICATION_WEBHOOK_SECRET
@@ -72,33 +87,44 @@ Rules enforced by the API at startup:
   omitted the key is derived from `CREDENTIAL_HMAC_KEY`; set it explicitly so
   rotating the HMAC key does not make stored device secrets unreadable.
 
-Redis requires a password. It is read from a secret file so the Redis
-container never sees the other values in `.env.production`; the API reads the
-same password from `REDIS_URL`:
-
-```bash
-mkdir -p infrastructure/docker/redis
-openssl rand -hex 24 > infrastructure/docker/redis/password
-chmod 600 infrastructure/docker/redis/password
-# in .env.production (hex passwords need no URL escaping):
-# REDIS_URL=redis://:<contents of the password file>@redis:6379
-```
+Match the password files to `DATABASE_URL` and `REDIS_URL` in `api_config`.
+Percent-encode URL credentials where needed. The API's `MQTT_USERNAME` and
+`MQTT_PASSWORD` must match the broker account and the two lines in
+`mqtt_health_options`.
 
 With production rate limiting enabled, an authentication error blocks API
 startup. If Redis fails after startup, `readyz` reports `redis: degraded`.
 Authentication limits fail closed and gate verification uses per-process counters.
 
-Keep `.env.production` out of git (it is ignored). Back it up in your secret
-manager; losing `CREDENTIAL_HMAC_KEY` invalidates every issued credential hash,
-and losing `DEVICE_SECRET_ENC_KEY` makes stored device command secrets
-unreadable.
+Losing `CREDENTIAL_HMAC_KEY` invalidates every issued credential hash. Losing
+`DEVICE_SECRET_ENC_KEY` makes stored device command secrets unreadable.
 
-### Environment variables
+### Migrate an existing `.env.production` deployment
+
+1. Back up PostgreSQL and save the old configuration in your secret manager.
+   Keep your existing volumes, DB role and database name.
+2. Write the API settings to `api_config` from your existing values. Use the
+   resolved values for any variables previously expanded by Compose. Preserve
+   signing and encryption keys, provider credentials and connection URLs.
+3. Write the existing `POSTGRES_PASSWORD` to `postgres_password` and export
+   your existing `POSTGRES_USER` and `POSTGRES_DB` if they differ from
+   `societyos`. Store those exports with your deployment configuration so
+   future Compose runs use the same names. PostgreSQL's startup password file
+   initializes new databases. Existing roles keep their current passwords.
+4. Keep the Redis password and broker `passwd`/`acl` files. Create
+   `mqtt_health_options` using the existing API MQTT username and password.
+   Apply the file permissions above.
+5. Rebuild the API and recreate the services using the commands in step 3.
+   Verify service health and keep the legacy file in secure backup storage.
+
+### API settings in `api_config`
+
+Compose sets `NODE_ENV=production`, `API_PORT=4000` and `ENABLE_SWAGGER=false`
+directly on the API container.
 
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | yes | PostgreSQL connection string used by the API and migrations |
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | yes | Credentials for the bundled PostgreSQL container |
 | `WEB_URL` | yes | Public HTTPS origin; used for CORS, cookies and links |
 | `APP_BASE_URL` | no | Base URL in notifications; defaults to `WEB_URL` |
 | `JWT_ACCESS_SECRET` | yes | Signs access tokens (32+ chars) |
@@ -109,9 +135,8 @@ unreadable.
 | `REDIS_URL` | yes (prod stack) | `redis://:<password>@redis:6379`; password must match `infrastructure/docker/redis/password`. Missing or invalid configuration blocks startup with production rate limiting enabled |
 | `MQTT_URL` | no | Broker URL, e.g. `mqtt://mosquitto:1883`; devices degrade without it |
 | `MQTT_USERNAME` / `MQTT_PASSWORD` | with MQTT | Broker identity for the API |
-| `MQTT_TLS_REJECT_UNAUTHORIZED` | no | Defaults to `true`. Production requires certificate verification. For a private CA, provide its PEM bundle with `NODE_EXTRA_CA_CERTS`. |
+| `MQTT_TLS_REJECT_UNAUTHORIZED` | no | Defaults to `true`. Production requires certificate verification |
 | `COOKIE_SECURE` | no | Defaults to `true` in production; keep it true |
-| `ENABLE_SWAGGER` | no | Defaults to `false` in production |
 | `RATE_LIMIT_ENABLED` | no | Defaults to `true` |
 | `CORS_ORIGINS` | no | Extra comma-separated origins; `WEB_URL` is always allowed |
 | `NOTIFICATION_WEBHOOK_URL` / `NOTIFICATION_WEBHOOK_SECRET` | no | Outbound notification delivery |
@@ -120,13 +145,14 @@ unreadable.
 | `EXPO_ACCESS_TOKEN` / `WEB_PUSH_*` | no | Mobile Expo Push and Web Push notification delivery |
 | `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` / `RAZORPAY_WEBHOOK_SECRET` | no | Razorpay order creation, signature verification and webhook verification |
 | `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` / `STRIPE_WEBHOOK_SECRET` | no | Stripe payment intent creation & webhook processing |
-| `API_PORT` | no | API listen port, `4000` in the image |
 | `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_NAME` | no | Defaults for `dist/cli/bootstrap-admin.js` when flags are omitted |
 
-Set outside `.env.production`:
+Configure these outside the secret files.
 
 | Variable | Where | Purpose |
 | --- | --- | --- |
+| `POSTGRES_USER` / `POSTGRES_DB` | Compose shell environment | Both default to `societyos`. Set custom values before running Compose and match them in `DATABASE_URL` |
+| `NODE_EXTRA_CA_CERTS` | API container environment via a Compose override | For a private MQTT CA, mount the PEM bundle and set this to its container path so Node can load it at startup |
 | `API_INTERNAL_URL` | web image build arg (compose sets `http://api:4000`) | Target of the Next.js `/api/v1` rewrite. Baked in at build time; changing it at runtime has no effect |
 | `NGINX_HTTP_BIND` | shell or `./.env` when running compose | Host bind for Nginx, default `127.0.0.1:80`. Use a firewalled private bind for an external TLS terminator |
 
@@ -180,6 +206,7 @@ docker compose -f docker-compose.prod.yml up -d
 docker compose -f docker-compose.prod.yml ps
 ```
 
+The API and its Node CLI commands load `api_config` in the Compose stack.
 The API image applies `prisma migrate deploy` on start, then serves. It never
 runs `prisma migrate dev`. No seed
 runs in production; demo accounts and fixture credentials must never be created
@@ -273,7 +300,8 @@ The script writes a custom-format `pg_dump` to a `.partial` file, checks it
 with `pg_restore --list`, then renames it (mode `600`, directory `700`) and
 prunes dumps older than the retention window. A failed or truncated dump
 exits non-zero and never replaces or prunes existing backups. The database
-user and name come from `.env.production` (`POSTGRES_USER`/`POSTGRES_DB`).
+user and name come from the running PostgreSQL container unless explicitly
+overridden with `POSTGRES_USER` and `POSTGRES_DB` for the script.
 Example cron entry (cron has a minimal `PATH`, so make sure `docker` is on it):
 
 ```cron
@@ -347,12 +375,10 @@ with one credential per controller (see the operations runbook).
 
 ## Preview stack
 
-To exercise the real images locally without TLS:
+To exercise the real images locally without TLS, create the files in steps 1
+and 2 with throwaway credentials, then run the preview overlay.
 
 ```bash
-cp .env.production.example .env.production
-# set real secrets in .env.production, generate broker credentials and the
-# Redis password file (steps 1 and 2)
 docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml \
   up -d --build
 docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml \
