@@ -43,6 +43,11 @@ if [ -n "$DEVICE_USERNAME" ]; then
   DEVICE_PASS="${MQTT_DEVICE_PASSWORD:?Set MQTT_DEVICE_PASSWORD}"
 fi
 
+case "$MQTT_API_PASSWORD$DEVICE_PASS" in
+  *'
+'*|*"$(printf '\r')"*) echo 'MQTT passwords must be single-line values' >&2; exit 1 ;;
+esac
+
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")/../docker/mosquitto" && pwd)"
 
 staging="$DIR/.mqtt-credentials"
@@ -80,24 +85,34 @@ fi
 
 chmod 600 "$staging/acl"
 
-docker run --rm -i \
-  -e API_PASS="$MQTT_API_PASSWORD" \
-  -e DEVICE_PASS="$DEVICE_PASS" \
-  -e DEVICE_USER="$DEVICE_USERNAME" \
-  -v "$staging:/mosquitto/config" \
-  eclipse-mosquitto:2.1.2-alpine \
-  sh -c '
-    set -e
-    umask 077
-    touch /mosquitto/config/passwd
-    mosquitto_passwd -b /mosquitto/config/passwd societyos-api "$API_PASS"
-    if [ -n "$DEVICE_USER" ]; then
-      mosquitto_passwd -b /mosquitto/config/passwd "$DEVICE_USER" "$DEVICE_PASS"
-    fi
-    chown mosquitto:mosquitto /mosquitto/config/passwd /mosquitto/config/acl
-    chmod 600 /mosquitto/config/passwd /mosquitto/config/acl
-  '
+{
+  printf '%s:%s\n' societyos-api "$MQTT_API_PASSWORD"
+  if [ -n "$DEVICE_USERNAME" ]; then
+    printf '%s:%s\n' "$DEVICE_USERNAME" "$DEVICE_PASS"
+  fi
+} | (
+  unset MQTT_API_PASSWORD MQTT_DEVICE_PASSWORD
+  docker run --rm -i \
+    -v "$staging:/mosquitto/config" \
+    eclipse-mosquitto:2.1.2-alpine \
+    sh -c '
+      set -e
+      umask 077
+      credentials=$(mktemp /dev/shm/mqtt-credentials.XXXXXX)
+      trap '\''rm -f "$credentials"'\'' EXIT
+      cat > "$credentials"
+      mosquitto_passwd -U "$credentials"
+      cat "$credentials" > /mosquitto/config/passwd
+      chown mosquitto:mosquitto /mosquitto/config/passwd /mosquitto/config/acl
+      chmod 600 /mosquitto/config/passwd /mosquitto/config/acl
+    '
+)
 
-mv "$staging/passwd" "$staging/acl" "$DIR/"
+ln "$staging/acl" "$DIR/"
+if ! ln "$staging/passwd" "$DIR/"; then
+  if [ "$staging/acl" -ef "$DIR/acl" ]; then rm -f "$DIR/acl"; fi
+  echo 'Could not publish broker credentials without replacing an existing file' >&2
+  exit 1
+fi
 
 echo "Wrote $DIR/passwd and $DIR/acl. Keep both files private and out of git."

@@ -8,7 +8,23 @@ mkdir -p "$fixture/scripts" "$fixture/docker/mosquitto" "$fixture/bin"
 cp "$root/scripts/generate-mqtt-credentials.sh" "$fixture/scripts/"
 script="$fixture/scripts/generate-mqtt-credentials.sh"
 directory="$fixture/docker/mosquitto"
-printf '#!/bin/sh\nexit 99\n' > "$fixture/bin/docker"
+cat > "$fixture/bin/docker" <<'DOCKER'
+#!/bin/sh
+set -eu
+[ "${MOCK_DOCKER_SUCCESS:-}" = yes ] || exit 99
+for arg; do
+  case "$arg" in
+    *fixture-secret*) echo 'Credential passed as a Docker argument' >&2; exit 1 ;;
+    *:/mosquitto/config) staging="${arg%:/mosquitto/config}" ;;
+  esac
+done
+expected=$(printf '%s\n' 'societyos-api:fixture-secret-api' 'device-fixture-device:fixture-secret-device')
+[ "$(cat)" = "$expected" ]
+printf 'hashed fixture\n' > "$staging/passwd"
+if [ "${MOCK_CONCURRENT_WRITER:-}" = yes ]; then
+  printf 'concurrent password file\n' > "$staging/../passwd"
+fi
+DOCKER
 chmod +x "$fixture/bin/docker"
 export PATH="$fixture/bin:$PATH"
 
@@ -44,6 +60,27 @@ if SOCIETY_ID=fixture-society DEVICE_ID=fixture-device MQTT_API_PASSWORD=fixture
 fi
 if [ "$(cat "$directory/acl")" != 'original acl' ] || [ "$(cat "$directory/passwd")" != 'original passwd' ]; then
   echo 'Expected existing broker files to remain intact' >&2
+  failed=1
+fi
+mkdir "$fixture/fresh"
+mv "$directory" "$fixture/fresh/existing"
+mkdir "$directory"
+if ! MOCK_DOCKER_SUCCESS=yes SOCIETY_ID=fixture-society DEVICE_ID=fixture-device \
+  MQTT_API_PASSWORD=fixture-secret-api MQTT_DEVICE_PASSWORD=fixture-secret-device DRY_RUN=false \
+  sh "$script" > "$fixture/success.log" 2>&1 ||
+  grep -q 'fixture-secret' "$fixture/success.log" ||
+  [ "$(cat "$directory/passwd" 2>/dev/null)" != 'hashed fixture' ]; then
+  echo 'Expected broker passwords on standard input only, with only hashes persisted' >&2
+  failed=1
+fi
+mv "$directory" "$fixture/fresh/successful"
+mkdir "$directory"
+if MOCK_DOCKER_SUCCESS=yes MOCK_CONCURRENT_WRITER=yes SOCIETY_ID=fixture-society \
+  DEVICE_ID=fixture-device MQTT_API_PASSWORD=fixture-secret-api \
+  MQTT_DEVICE_PASSWORD=fixture-secret-device DRY_RUN=false sh "$script" > "$fixture/race.log" 2>&1 ||
+  [ -e "$directory/acl" ] ||
+  [ "$(cat "$directory/passwd" 2>/dev/null)" != 'concurrent password file' ]; then
+  echo 'Expected a concurrently created broker file to remain intact' >&2
   failed=1
 fi
 exit "$failed"
