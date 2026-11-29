@@ -12,15 +12,19 @@ cat > "$fixture/bin/docker" <<'DOCKER'
 #!/bin/sh
 set -eu
 [ "${MOCK_DOCKER_SUCCESS:-}" = yes ] || exit 99
+for argument do
+  case "$argument" in
+    *fixture-secret*) echo 'Credential passed as a Docker argument' >&2; exit 1 ;;
+  esac
+done
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    *fixture-secret*) echo 'Credential passed as a Docker argument' >&2; exit 1 ;;
     *:/broker-config) directory="${1%:/broker-config}" ;;
-    -c) command="$2"; shift ;;
+    -c) command="$2"; shift 5; break ;;
   esac
   shift
 done
-MOCK_BROKER_DIRECTORY="$directory" sh -c "$command" sh "$directory" "${directory%/*}"
+MOCK_BROKER_DIRECTORY="$directory" sh -c "$command" sh "$directory" "${directory%/*}" "$@"
 DOCKER
 cat > "$fixture/bin/mosquitto_passwd" <<'PASSWD'
 #!/bin/sh
@@ -59,6 +63,12 @@ if [ -e "$directory/acl" ] || [ -e "$directory/passwd" ] || [ -e "$directory/.mq
   echo 'Expected failed password generation to leave no broker files' >&2
   failed=1
 fi
+for staging in "$directory"/.mqtt-credentials.*; do
+  if [ -e "$staging" ]; then
+    echo 'Expected failed password generation to remove staging files' >&2
+    failed=1
+  fi
+done
 
 printf 'original acl\n' > "$directory/acl"
 printf 'original passwd\n' > "$directory/passwd"

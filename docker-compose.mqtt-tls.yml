@@ -1,0 +1,5 @@
+# Include this override to publish the TLS listener.
+services:
+  mosquitto:
+    ports:
+      - "${MQTT_TLS_BIND:-127.0.0.1:8883}:8883"
