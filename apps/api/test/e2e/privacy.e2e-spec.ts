@@ -308,12 +308,20 @@ describe('DPDP Privacy Data Rights (e2e)', () => {
         isPlatformAdmin: true,
       },
     });
+    // Society notices written by an erased administrator stay visible to residents.
+    const notice = await prisma.announcement.create({
+      data: { societyId: societyAId, title: 'Water shutdown', content: 'Tank cleaning on Sunday', authorId: secondAdmin.id },
+    });
     const req2 = await prisma.erasureRequest.create({
       data: { userId: secondAdmin.id, eligibleAt: new Date(Date.now() - 1000) },
     });
     await platform.post(`/api/v1/privacy/platform/erasures/${req2.id}/approve`).expect(200);
     await platform.post(`/api/v1/privacy/platform/erasures/${req2.id}/execute`).expect(200);
     expect(await prisma.user.findUnique({ where: { id: secondAdmin.id } })).toBeNull();
+    expect(await prisma.announcement.findUnique({ where: { id: notice.id } })).toMatchObject({
+      title: 'Water shutdown', authorId: null,
+    });
+    await prisma.announcement.delete({ where: { id: notice.id } });
 
     // Clean up platform's pending erasure request
     await prisma.erasureRequest.delete({ where: { id: req1.body.id } });

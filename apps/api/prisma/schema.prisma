@@ -700,8 +700,9 @@ model Announcement {
   content   String
   category  AnnouncementCategory @default(GENERAL)
   pinned    Boolean              @default(false)
-  authorId  String               @map("author_id") @db.Uuid
-  author    User                 @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  // Nullable so erasing an administrator keeps the society's notices (DPDP erasure).
+  authorId  String?              @map("author_id") @db.Uuid
+  author    User?                @relation(fields: [authorId], references: [id], onDelete: SetNull)
   createdAt DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
 
