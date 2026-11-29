@@ -22,6 +22,9 @@ const MANAGED_KEYS = [
   'APP_BASE_URL',
   'CORS_ORIGINS',
   'MQTT_PASSWORD',
+  'MQTT_URL',
+  'MQTT_USERNAME',
+  'DEVICE_SECRET_ENC_KEY',
   'MQTT_TLS_REJECT_UNAUTHORIZED',
   'STRIPE_SECRET_KEY',
 ] as const;
@@ -62,6 +65,12 @@ describe('loadEnv notification provider validation', () => {
     ['DATABASE_URL', 'postgresql://societyos:societyos@postgres:5432/societyos'],
     ['REDIS_URL', 'redis://:replace-with-a-redis-password@redis:6379'],
     ['MQTT_PASSWORD', 'replace-with-a-broker-password'],
+    ['JWT_ACCESS_SECRET', 'changeme-changeme-changeme-changeme'],
+    ['CREDENTIAL_HMAC_KEY', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'],
+    ['DEVICE_SECRET_ENC_KEY', Buffer.alloc(32).toString('base64')],
+    ['DATABASE_URL', 'https://db.invalid/database'],
+    ['MQTT_URL', 'mqtt://user:replace-with-a-password@broker.invalid:1883'],
+    ['MQTT_URL', 'mqtt://broker.invalid:1883'],
     ['STRIPE_SECRET_KEY', 'replace-with-a-provider-key'],
   ])('rejects an unchanged example or development credential for %s', (key, value) => {
     useProduction();

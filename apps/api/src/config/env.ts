@@ -103,18 +103,28 @@ function requireInProduction(isProduction: boolean, reason: string, names: strin
 }
 
 function rejectPlaceholder(name: string, value?: string): void {
-  if (value && /^(?:replace-with-|dev-only-|ci-only-|change-me(?:$|[-_]))/i.test(value)) {
+  if (value && (/^(?:replace[-_ ]?with|dev[-_ ]only|ci[-_ ]only|change[-_ ]?me)(?:$|[-_ ])/i.test(value) ||
+      /^(.)\1{7,}$/u.test(value))) {
     fail(`${name} still contains an example or development credential`);
   }
 }
 
-function validateConnectionPassword(name: string, value?: string): void {
+function validateConnection(
+  name: string,
+  value: string | undefined,
+  protocols: readonly string[],
+): URL | undefined {
   if (!value) return;
+  let url: URL;
   let password: string;
   try {
-    password = decodeURIComponent(new URL(value).password);
+    url = new URL(value);
+    password = decodeURIComponent(url.password);
   } catch {
     return fail(`${name} must be a valid connection URL`);
+  }
+  if (!protocols.includes(url.protocol) || !url.hostname) {
+    fail(`${name} must use ${protocols.join(' or ')} with a hostname`);
   }
   rejectPlaceholder(name, password);
   if (name === 'REDIS_URL' && !password.trim()) {
@@ -123,6 +133,7 @@ function validateConnectionPassword(name: string, value?: string): void {
   if (name === 'DATABASE_URL' && password === 'societyos') {
     fail('DATABASE_URL still contains the development password');
   }
+  return url;
 }
 
 function httpUrl(name: string, fallback: string, isProduction = false): string {
@@ -155,6 +166,8 @@ export function loadEnv(): AppEnv {
   const databaseUrl = str('DATABASE_URL');
   const redisUrl = process.env.REDIS_URL?.trim() || undefined;
   const mqttUrl = process.env.MQTT_URL?.trim() || undefined;
+  const mqttUsername = process.env.MQTT_USERNAME?.trim() || undefined;
+  const mqttPassword = process.env.MQTT_PASSWORD || undefined;
 
   if (isProduction) {
     for (const name of [
@@ -168,9 +181,12 @@ export function loadEnv(): AppEnv {
     if (process.env.POSTGRES_PASSWORD?.trim() === 'societyos') {
       fail('POSTGRES_PASSWORD still contains the development password');
     }
-    validateConnectionPassword('DATABASE_URL', databaseUrl);
-    validateConnectionPassword('REDIS_URL', redisUrl);
-    validateConnectionPassword('MQTT_URL', mqttUrl);
+    validateConnection('DATABASE_URL', databaseUrl, ['postgresql:', 'postgres:']);
+    validateConnection('REDIS_URL', redisUrl, ['redis:', 'rediss:']);
+    const broker = validateConnection('MQTT_URL', mqttUrl, ['mqtt:', 'mqtts:']);
+    if (broker && (broker.username || broker.password || !mqttUsername || !mqttPassword?.trim())) {
+      fail('MQTT_URL requires separate MQTT_USERNAME and MQTT_PASSWORD in production');
+    }
   }
 
   const jwtAccessSecret = secret(
@@ -200,6 +216,9 @@ export function loadEnv(): AppEnv {
   if (configuredDeviceKey) {
     deviceSecretKey = Buffer.from(configuredDeviceKey, 'base64');
     if (deviceSecretKey.length !== 32) fail('DEVICE_SECRET_ENC_KEY must be 32 bytes of base64');
+    if (isProduction && deviceSecretKey.every((byte) => byte === deviceSecretKey[0])) {
+      fail('DEVICE_SECRET_ENC_KEY must not consist of a repeated byte');
+    }
   } else {
     deviceSecretKey = createHash('sha256')
       .update(`${credentialHmacKey}:device-command-secret:v1`)
@@ -275,8 +294,8 @@ export function loadEnv(): AppEnv {
     databaseUrl,
     redisUrl,
     mqttUrl,
-    mqttUsername: process.env.MQTT_USERNAME?.trim() || undefined,
-    mqttPassword: process.env.MQTT_PASSWORD || undefined,
+    mqttUsername,
+    mqttPassword,
     mqttTlsRejectUnauthorized,
     credentialHmacKey,
     credentialHmacKeyId: process.env.CREDENTIAL_HMAC_KEY_ID?.trim() || 'v1',
