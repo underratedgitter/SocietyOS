@@ -46,4 +46,16 @@ The run recorded 1,372 HTTP requests, including setup, with **zero HTTP failures
 | Kiosk verification | 624.85 ms | 500 ms | Fail |
 | Resident dashboard reads | 342.54 ms | 350 ms | Pass |
 
-The earlier final run competed with concurrent builds, so its numbers overstate latency. Verification is the remaining gap. With RLS, each standalone Prisma query runs in its own short transaction to apply the tenant settings, so a verification that issues many separate queries pays extra round trips. Running each verification inside one interactive transaction should remove most of that overhead. Production capacity still needs a run on the target hardware.
+The earlier final run competed with concurrent builds, so its numbers overstate latency.
+
+To isolate the cost of RLS, the same script ran again on an identical fresh stack, with `DATABASE_URL` set to the table owner so RLS was not enforced:
+
+| Scenario | p95 with RLS | p95 without RLS | Difference |
+| --- | ---: | ---: | ---: |
+| Plain resident login | 456.41 ms | 458.95 ms | about 0 |
+| Visitor pass creation | 464.98 ms | 485.57 ms | about 0 |
+| Guard verification | 602.32 ms | 534.27 ms | +68 ms |
+| Kiosk verification | 624.85 ms | 562.66 ms | +62 ms |
+| Resident dashboard reads | 342.54 ms | 348.58 ms | about 0 |
+
+Verification misses the 500 ms limit even without RLS, so RLS is not the main cause. It adds about 60–70 ms to verification and nothing measurable elsewhere. Each verification scenario has only about 20 timed requests, so these p95 values are noisy. The next step is profiling the verification path: query count, credential hashing and MQTT command dispatch. Running each verification in one interactive transaction would also recover most of the RLS overhead. Production capacity still needs a run on the target hardware.
