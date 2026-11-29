@@ -60,7 +60,7 @@ type AuthorizedOutcome = {
   redemptionId: string;
   expiresAt: Date;
   passId: string;
-  hostUserId: string;
+  hostUserId: string | null;
   visitorName: string;
   societyId: string;
   deviceId?: string;
@@ -196,15 +196,17 @@ export class AccessEngineService {
       }
     }
 
-    await this.notifications
-      .notifyGateArrival({
-        societyId: outcome.societyId,
-        hostUserId: outcome.hostUserId,
-        visitorName: outcome.visitorName,
-        accessPointName: outcome.accessPointName,
-        flatNumber: outcome.flatNumber,
-      })
-      .catch((error) => this.logger.warn(`Notification enqueue failed: ${String(error)}`));
+    if (outcome.hostUserId) {
+      await this.notifications
+        .notifyGateArrival({
+          societyId: outcome.societyId,
+          hostUserId: outcome.hostUserId,
+          visitorName: outcome.visitorName,
+          accessPointName: outcome.accessPointName,
+          flatNumber: outcome.flatNumber,
+        })
+        .catch((error) => this.logger.warn(`Notification enqueue failed: ${String(error)}`));
+    }
 
     return response;
   }

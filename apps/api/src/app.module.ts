@@ -1,3 +1,4 @@
+import { PrivacyModule } from './privacy/privacy.module';
 import 'reflect-metadata';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
@@ -15,6 +16,7 @@ import { HealthController } from './health.controller';
 
 @Module({
   imports: [
+    PrivacyModule,
     ConfigModule.forRoot({ isGlobal: true }),
     PrismaModule,
     AuthModule,

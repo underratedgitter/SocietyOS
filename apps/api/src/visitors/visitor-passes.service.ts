@@ -606,7 +606,7 @@ export class VisitorPassesService {
     return this.toView(pass);
   }
 
-  private async assertCanManage(caller: JwtUser, pass: { societyId: string; flatId: string; hostUserId: string }) {
+  private async assertCanManage(caller: JwtUser, pass: { societyId: string; flatId: string; hostUserId: string | null }) {
     const context = await this.authz.society(caller.sub, pass.societyId);
     if (context.role === 'SOCIETY_ADMIN' || context.role === 'GUARD') return context;
     if (context.role === 'RESIDENT') {
@@ -638,7 +638,7 @@ export class VisitorPassesService {
         flatNumber: pass.flat.flatNumber,
         building: pass.flat.building.name,
       },
-      host: { id: pass.host.id, name: pass.host.name },
+      host: pass.host ? { id: pass.host.id, name: pass.host.name } : { id: '', name: '[Erased]' },
       validFrom: pass.validFrom,
       validUntil: pass.validUntil,
       maxUses: pass.maxUses,

@@ -59,6 +59,11 @@ export interface AppEnv {
   stripePublishableKey?: string;
   stripeWebhookSecret?: string;
   credentialRetentionDays: number;
+  visitorRetentionDays: number;
+  eventRetentionDays: number;
+  expiredSessionRetentionDays: number;
+  expiredIdempotencyRetentionDays: number;
+  erasureCoolingOffDays: number;
 }
 
 const logger = new Logger('Config');
@@ -81,6 +86,16 @@ function int(name: string, fallback: number): number {
   if (!/^\d+$/.test(raw)) fail(`${name} must be a positive integer`);
   const parsed = Number.parseInt(raw, 10);
   if (!Number.isFinite(parsed) || parsed <= 0) fail(`${name} must be a positive integer`);
+  return parsed;
+}
+
+function privacyDays(name: string, fallback: number, minimum: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsed) || parsed < minimum || parsed > 36500) {
+    fail(`${name} must be an integer between ${minimum} and 36500`);
+  }
   return parsed;
 }
 
@@ -405,6 +420,11 @@ export function loadEnv(): AppEnv {
     stripePublishableKey: process.env.STRIPE_PUBLISHABLE_KEY?.trim() || undefined,
     stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET?.trim() || undefined,
     credentialRetentionDays: int('CREDENTIAL_RETENTION_DAYS', 30),
+    visitorRetentionDays: privacyDays('VISITOR_RETENTION_DAYS', 180, 1),
+    eventRetentionDays: privacyDays('EVENT_RETENTION_DAYS', 365, 1),
+    expiredSessionRetentionDays: privacyDays('EXPIRED_SESSION_RETENTION_DAYS', 7, 0),
+    expiredIdempotencyRetentionDays: privacyDays('EXPIRED_IDEMPOTENCY_RETENTION_DAYS', 0, 0),
+    erasureCoolingOffDays: privacyDays('ERASURE_COOLING_OFF_DAYS', 7, 0),
   };
 
   if (!isProduction && jwtAccessSecret.includes('dev-only')) {

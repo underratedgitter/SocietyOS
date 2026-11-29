@@ -1,5 +1,9 @@
 import { Prisma } from '@prisma/client';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { AppException } from '../src/common/app.exception';
+import { PRIVACY_NOTICE_VERSION } from '../src/privacy/privacy-policy';
+import { RegisterUserDto } from '../src/registration/registration.dto';
 import { publicIpRateLimit, RegistrationService } from '../src/registration/registration.service';
 import * as config from '../src/config';
 import { RelativesService } from '../src/relatives/relatives.service';
@@ -74,6 +78,9 @@ describe('Registration & Relatives Service Modules', () => {
       societyMembership: {
         create: jest.fn().mockResolvedValue({ id: 'mem-1' }),
         findFirst: jest.fn().mockResolvedValue({ userId: 'admin-1' }),
+      },
+      privacyAcknowledgement: {
+        create: jest.fn().mockResolvedValue({ userId: USER_ID, societyId: SOCIETY_ID, version: PRIVACY_NOTICE_VERSION }),
       },
       residentFlatMembership: {
         create: jest.fn().mockResolvedValue({ id: 'rfm-1' }),
@@ -204,12 +211,14 @@ describe('Registration & Relatives Service Modules', () => {
         societyId: SOCIETY_ID,
         flatId: FLAT_ID,
         relationship: 'OWNER',
+        privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
       });
 
       expect(result.user.email).toBe('sunil@example.com');
       expect(result.tokens.accessToken).toBe('mock_at');
       expect(result.society.name).toBe('Palm Grove');
       expect(result.flat?.flatNumber).toBe('101');
+      expect(result.privacyNoticeVersion).toBe(PRIVACY_NOTICE_VERSION);
       expect(mockPrisma.user.create).toHaveBeenCalled();
       expect(mockPrisma.societyMembership.create).toHaveBeenCalledWith({
         data: expect.objectContaining({
@@ -217,7 +226,26 @@ describe('Registration & Relatives Service Modules', () => {
           status: 'PENDING_APPROVAL',
         }),
       });
+      expect(mockPrisma.privacyAcknowledgement.create).toHaveBeenCalledWith({
+        data: {
+          userId: USER_ID,
+          societyId: SOCIETY_ID,
+          version: PRIVACY_NOTICE_VERSION,
+        },
+      });
       expect(mockPrisma.residentFlatMembership.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects registration DTO without current privacy notice acknowledgement', async () => {
+      const dto = plainToInstance(RegisterUserDto, {
+        name: 'Sunil Patel',
+        email: 'sunil@example.com',
+        password: 'Password#2026',
+        societyId: SOCIETY_ID,
+        privacyNoticeVersion: 'outdated-version',
+      });
+      const errors = await validate(dto);
+      expect(errors.map((e) => e.property)).toContain('privacyNoticeVersion');
     });
 
     it('rejects registration if email already exists', async () => {
@@ -229,6 +257,7 @@ describe('Registration & Relatives Service Modules', () => {
           email: 'duplicate@example.com',
           password: 'Password#2026',
           societyId: SOCIETY_ID,
+          privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
         }),
       ).rejects.toThrow(AppException);
     });
@@ -243,6 +272,7 @@ describe('Registration & Relatives Service Modules', () => {
           phone: '+91 99999 11111',
           password: 'Password#2026',
           societyId: SOCIETY_ID,
+          privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
         }),
       ).rejects.toThrow(AppException);
     });
@@ -266,6 +296,7 @@ describe('Registration & Relatives Service Modules', () => {
           phone: '+91 99999 22222',
           password: 'Password#2026',
           societyId: SOCIETY_ID,
+          privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
         }),
       ).rejects.toMatchObject({ code, status: 409 });
     });
@@ -284,6 +315,7 @@ describe('Registration & Relatives Service Modules', () => {
           password: 'Password#2026',
           societyId: SOCIETY_ID,
           flatId: 'other-flat-id',
+          privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
         }),
       ).rejects.toThrow(AppException);
     });
@@ -297,6 +329,7 @@ describe('Registration & Relatives Service Modules', () => {
           email: 'nosoc@example.com',
           password: 'Password#2026',
           societyId: 'non-existent-uuid',
+          privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
         }),
       ).rejects.toThrow(AppException);
     });
@@ -662,6 +695,7 @@ describe('Registration & Relatives Service Modules', () => {
               email: 'proxy@example.com',
               password: 'Password#2026',
               societyId: SOCIETY_ID,
+              privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
             },
             { ip: '127.0.0.1', headers: {} } as never,
             { cookie: jest.fn() } as never,

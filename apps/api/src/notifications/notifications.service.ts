@@ -136,7 +136,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     flatNumber?: string;
     visitorName: string;
     visitorPhone?: string | null;
-    hostUserId: string;
+    hostUserId?: string | null;
     pin?: string;
     qrToken?: string;
     validFrom: Date;
@@ -173,13 +173,15 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    await this.enqueue({
-      societyId: params.societyId,
-      userId: params.hostUserId,
-      channel: 'PUSH',
-      template: 'VISITOR_PASS_APPROVED',
-      payload: commonPayload,
-    });
+    if (params.hostUserId) {
+      await this.enqueue({
+        societyId: params.societyId,
+        userId: params.hostUserId,
+        channel: 'PUSH',
+        template: 'VISITOR_PASS_APPROVED',
+        payload: commonPayload,
+      });
+    }
   }
 
   /**
@@ -190,7 +192,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     flatNumber?: string;
     visitorName: string;
     visitorPhone?: string | null;
-    hostUserId: string;
+    hostUserId?: string | null;
     passId: string;
   }): Promise<void> {
     const commonPayload = {
@@ -208,13 +210,15 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       });
     }
 
-    await this.enqueue({
-      societyId: params.societyId,
-      userId: params.hostUserId,
-      channel: 'PUSH',
-      template: 'VISITOR_PASS_REVOKED',
-      payload: commonPayload,
-    });
+    if (params.hostUserId) {
+      await this.enqueue({
+        societyId: params.societyId,
+        userId: params.hostUserId,
+        channel: 'PUSH',
+        template: 'VISITOR_PASS_REVOKED',
+        payload: commonPayload,
+      });
+    }
   }
 
   /**

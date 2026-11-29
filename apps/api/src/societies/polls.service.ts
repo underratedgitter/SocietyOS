@@ -128,11 +128,10 @@ export class PollsService {
       }
 
       const choices = [...dto.choices].sort((a, b) => a - b);
-      const ballot = await tx.pollVote.upsert({
-        where: { pollId_userId: { pollId, userId } },
-        create: { pollId, userId, choices },
-        update: { choices },
-      });
+      const existing = await tx.pollVote.findFirst({ where: { pollId, userId }, select: { id: true } });
+      const ballot = existing
+        ? await tx.pollVote.update({ where: { id: existing.id }, data: { choices } })
+        : await tx.pollVote.create({ data: { pollId, userId, choices } });
       return { choices: ballot.choices };
     });
   }

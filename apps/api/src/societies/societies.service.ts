@@ -6,6 +6,7 @@ import { AuthService } from '../auth/auth.service';
 import { JwtUser } from '../auth/jwt-auth.guard';
 import { AuditService } from '../common/audit.service';
 import { AppException } from '../common/app.exception';
+import { lockBiometricSociety, removeBiometrics } from '../privacy/biometric-privacy';
 import { mergeVisitorPolicy, visitorPolicy } from './policy';
 import {
   AddFlatMemberDto,
@@ -320,10 +321,11 @@ export class SocietiesService {
     });
     if (!link || link.endedAt) throw AppException.notFound('MEMBERSHIP_NOT_FOUND', 'Active flat membership not found');
 
+    const now = new Date();
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.residentFlatMembership.update({
         where: { id: link.id },
-        data: { endedAt: new Date() },
+        data: { endedAt: now },
       });
       const remaining = await tx.residentFlatMembership.count({
         where: {
@@ -337,6 +339,8 @@ export class SocietiesService {
           where: { societyId: context.societyId, userId, role: 'RESIDENT' },
           data: { status: 'DISABLED' },
         });
+        await lockBiometricSociety(tx, context.societyId);
+        await removeBiometrics(tx, context.societyId, userId, now);
       }
       const revoked = await tx.visitorPass.updateMany({
         where: {

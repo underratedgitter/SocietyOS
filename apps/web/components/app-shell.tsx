@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { Building2, Home, LogOut, Radio, Shield, Sliders } from 'lucide-react';
 import { roleForSociety, userRoles, useSession } from './session-provider';
 import { roleLabel } from '@/lib/format';
+import { LegalFooter } from './legal-footer';
 import type { Role, Session, SocietySummary } from '@/lib/types';
 
 export interface NavItem {
@@ -178,6 +179,9 @@ export function AppShell({
           </div>
         </header>
         {children}
+        <div style={{ padding: '0 24px 24px' }}>
+          <LegalFooter compact />
+        </div>
       </div>
     </div>
   );

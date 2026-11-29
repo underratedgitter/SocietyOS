@@ -15,7 +15,7 @@ describe('Poll voting', () => {
     societyMembership: { findUnique: jest.fn() },
     residentFlatMembership: { findFirst: jest.fn() },
     poll: { findFirst: jest.fn() },
-    pollVote: { upsert: jest.fn() },
+    pollVote: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
     auditLog: { create: jest.fn() },
     $executeRaw: jest.fn(),
     $transaction: jest.fn(),
@@ -30,14 +30,16 @@ describe('Poll voting', () => {
     db.societyMembership.findUnique.mockResolvedValue({ role: 'RESIDENT', status: 'ACTIVE' });
     db.residentFlatMembership.findFirst.mockResolvedValue({ relationship: 'OWNER' });
     db.poll.findFirst.mockResolvedValue(poll);
-    db.pollVote.upsert.mockResolvedValue({ choices: [1] });
+    db.pollVote.findFirst.mockResolvedValue(null);
+    db.pollVote.create.mockResolvedValue({ id: 'vote-1', choices: [1] });
+    db.pollVote.update.mockResolvedValue({ id: 'vote-1', choices: [0] });
     db.$transaction.mockImplementation((run: (tx: typeof db) => Promise<unknown>) => run(db));
   });
 
   it('rejects an unassigned flat', async () => {
     db.residentFlatMembership.findFirst.mockResolvedValue(null);
     await expect(vote()).rejects.toMatchObject({ status: 403 });
-    expect(db.pollVote.upsert).not.toHaveBeenCalled();
+    expect(db.pollVote.create).not.toHaveBeenCalled();
   });
 
   it('rejects a flat even if the user belongs to it in another society', async () => {
@@ -56,28 +58,31 @@ describe('Poll voting', () => {
     db.residentFlatMembership.findFirst.mockResolvedValueOnce({ relationship: 'TENANT' }).mockResolvedValueOnce(null);
     db.poll.findFirst.mockResolvedValue({ ...poll, audience: 'OWNERS' });
     await expect(vote()).rejects.toMatchObject({ status: 404 });
-    expect(db.pollVote.upsert).not.toHaveBeenCalled();
+    expect(db.pollVote.create).not.toHaveBeenCalled();
   });
 
   it('does not allow a vote from a different building', async () => {
     db.poll.findFirst.mockResolvedValue({ ...poll, audience: 'BUILDING', buildingId: 'another-building' });
     await expect(vote()).rejects.toMatchObject({ status: 404 });
-    expect(db.pollVote.upsert).not.toHaveBeenCalled();
+    expect(db.pollVote.create).not.toHaveBeenCalled();
   });
 
   it.each([{ closedAt: new Date() }, { closesAt: new Date(1) }])('blocks votes after close %j', async (end) => {
     db.poll.findFirst.mockResolvedValue({ ...poll, ...end });
     await expect(vote()).rejects.toMatchObject({ status: 409 });
-    expect(db.pollVote.upsert).not.toHaveBeenCalled();
+    expect(db.pollVote.create).not.toHaveBeenCalled();
   });
 
   it('replaces the ballot under the same poll and resident key', async () => {
     await vote();
+    expect(db.pollVote.create).toHaveBeenCalledWith({
+      data: { pollId: 'poll', userId: 'resident', choices: [1] },
+    });
+    db.pollVote.findFirst.mockResolvedValueOnce({ id: 'vote-1' });
     await service.vote('resident', 'society', 'flat', 'poll', { choices: [0] });
-    expect(db.pollVote.upsert).toHaveBeenNthCalledWith(2, {
-      where: { pollId_userId: { pollId: 'poll', userId: 'resident' } },
-      create: { pollId: 'poll', userId: 'resident', choices: [0] },
-      update: { choices: [0] },
+    expect(db.pollVote.update).toHaveBeenCalledWith({
+      where: { id: 'vote-1' },
+      data: { choices: [0] },
     });
   });
 });

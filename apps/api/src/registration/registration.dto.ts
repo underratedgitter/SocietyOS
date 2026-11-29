@@ -1,4 +1,5 @@
 import {
+  Equals,
   IsIn,
   IsInt,
   IsEmail,
@@ -10,6 +11,7 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
+import { PRIVACY_NOTICE_VERSION } from '../privacy/privacy-policy';
 
 export class RegisterUserDto {
   @IsString()
@@ -41,6 +43,10 @@ export class RegisterUserDto {
   @IsOptional()
   @IsIn(['OWNER', 'TENANT', 'FAMILY'])
   relationship?: 'OWNER' | 'TENANT' | 'FAMILY';
+
+  @IsString()
+  @Equals(PRIVACY_NOTICE_VERSION, { message: 'Acknowledge the current privacy notice before registering' })
+  privacyNoticeVersion!: string;
 }
 
 export class SelfRegisterVisitorDto {

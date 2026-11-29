@@ -7,9 +7,15 @@ describe('MaintenanceService', () => {
 
   beforeEach(() => {
     delete process.env.CREDENTIAL_RETENTION_DAYS;
+    delete process.env.VISITOR_RETENTION_DAYS;
+    delete process.env.EVENT_RETENTION_DAYS;
+    delete process.env.EXPIRED_SESSION_RETENTION_DAYS;
+    delete process.env.EXPIRED_IDEMPOTENCY_RETENTION_DAYS;
     resetEnvCacheForTests();
     mockPrisma = {
       $executeRaw: jest.fn().mockResolvedValue(0),
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $transaction: jest.fn(async (cb: (tx: typeof mockPrisma) => Promise<unknown>) => cb(mockPrisma)),
       gateCommand: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
@@ -19,12 +25,46 @@ describe('MaintenanceService', () => {
       visitorPass: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
         findMany: jest.fn().mockResolvedValue([]),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      visitorPassUse: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       visitor: {
         updateMany: jest.fn().mockResolvedValue({ count: 0 }),
       },
       visitorPassCredential: {
         deleteMany: jest.fn().mockResolvedValue({ count: 5 }),
+      },
+      deviceEvent: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      accessEvent: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      biometricEventReceipt: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      biometricIdentity: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        delete: jest.fn().mockResolvedValue({}),
+      },
+      biometricTemplate: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      biometricConsent: {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      retiredBiometricIdentity: {
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      deviceSyncCommand: {
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+        createMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      device: {
+        findMany: jest.fn().mockResolvedValue([]),
       },
       idempotencyRecord: {
         deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
@@ -41,7 +81,12 @@ describe('MaintenanceService', () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     delete process.env.CREDENTIAL_RETENTION_DAYS;
+    delete process.env.VISITOR_RETENTION_DAYS;
+    delete process.env.EVENT_RETENTION_DAYS;
+    delete process.env.EXPIRED_SESSION_RETENTION_DAYS;
+    delete process.env.EXPIRED_IDEMPOTENCY_RETENTION_DAYS;
     resetEnvCacheForTests();
   });
 
@@ -160,5 +205,116 @@ describe('MaintenanceService', () => {
     const cutoff24Hours = 24 * 3600 * 1000;
     expect(beforeSweep - cutoffTime).toBeGreaterThanOrEqual(cutoff24Hours - 2000);
     expect(beforeSweep - cutoffTime).toBeLessThanOrEqual(cutoff24Hours + 2000);
+  });
+
+  describe('DPDP retention cutoffs with fake clocks', () => {
+    it('uses configurable cutoffs for visitors/passes (180d), events (365d), sessions (7d) and idempotency (0d)', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2028-07-01T12:00:00Z'));
+      mockPrisma.visitorPass.findMany
+        .mockResolvedValueOnce([]) // exhausted active passes check
+        .mockResolvedValueOnce([{ id: 'pass-old-1' }]); // expired passes past 180d
+
+      await service.sweep();
+
+      // Visitors & passes: 180 days before 2028-07-01T12:00:00Z = 2028-01-03T12:00:00Z
+      expect(mockPrisma.visitor.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            createdAt: { lt: new Date('2028-01-03T12:00:00.000Z') },
+          }),
+        }),
+      );
+      expect(mockPrisma.accessEvent.updateMany).toHaveBeenCalledWith({
+        where: { passId: { in: ['pass-old-1'] } },
+        data: { passId: null },
+      });
+      expect(mockPrisma.visitorPassUse.deleteMany).toHaveBeenCalledWith({
+        where: { passId: { in: ['pass-old-1'] } },
+      });
+      expect(mockPrisma.visitorPass.deleteMany).toHaveBeenCalledWith({
+        where: { id: { in: ['pass-old-1'] } },
+      });
+
+      // Events: 365 days before 2028-07-01T12:00:00Z = 2027-07-02T12:00:00Z
+      expect(mockPrisma.deviceEvent.updateMany).toHaveBeenCalledWith({
+        where: { anonymizedAt: null, occurredAt: { lt: new Date('2027-07-02T12:00:00.000Z') } },
+        data: { payload: {}, anonymizedAt: new Date('2028-07-01T12:00:00.000Z') },
+      });
+      expect(mockPrisma.accessEvent.deleteMany).toHaveBeenCalledWith({
+        where: { requestedAt: { lt: new Date('2027-07-02T12:00:00.000Z') } },
+      });
+      expect(mockPrisma.biometricEventReceipt.deleteMany).toHaveBeenCalledWith({
+        where: { createdAt: { lt: new Date('2027-07-02T12:00:00.000Z') } },
+      });
+      const rollupSql = mockPrisma.$executeRaw.mock.calls.find(([strings]: [TemplateStringsArray]) =>
+        strings.join('?').includes('INSERT INTO "AccessEventDailyTotal"'),
+      );
+      expect(rollupSql).toBeDefined();
+      expect(rollupSql[1]).toEqual(new Date('2027-07-02T12:00:00.000Z'));
+
+      // Sessions (7d) & Idempotency (0d)
+      expect(mockPrisma.session.deleteMany).toHaveBeenCalledWith({
+        where: {
+          OR: [
+            { expiresAt: { lt: new Date('2028-06-24T12:00:00.000Z') } },
+            { revokedAt: { lt: new Date('2028-06-24T12:00:00.000Z') } },
+          ],
+        },
+      });
+      expect(mockPrisma.idempotencyRecord.deleteMany).toHaveBeenCalledWith({
+        where: { expiresAt: { lt: new Date('2028-07-01T12:00:00.000Z') } },
+      });
+    });
+
+    it('honors custom VISITOR_RETENTION_DAYS, EVENT_RETENTION_DAYS, EXPIRED_SESSION_RETENTION_DAYS and EXPIRED_IDEMPOTENCY_RETENTION_DAYS', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2028-07-01T12:00:00Z'));
+      process.env.VISITOR_RETENTION_DAYS = '90';
+      process.env.EVENT_RETENTION_DAYS = '30';
+      process.env.EXPIRED_SESSION_RETENTION_DAYS = '1';
+      process.env.EXPIRED_IDEMPOTENCY_RETENTION_DAYS = '2';
+      resetEnvCacheForTests();
+
+      await service.sweep();
+
+      expect(mockPrisma.visitor.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ createdAt: { lt: new Date('2028-04-02T12:00:00.000Z') } }),
+        }),
+      );
+      expect(mockPrisma.deviceEvent.updateMany).toHaveBeenCalledWith({
+        where: { anonymizedAt: null, occurredAt: { lt: new Date('2028-06-01T12:00:00.000Z') } },
+        data: { payload: {}, anonymizedAt: new Date('2028-07-01T12:00:00.000Z') },
+      });
+      expect(mockPrisma.session.deleteMany).toHaveBeenCalledWith({
+        where: {
+          OR: [
+            { expiresAt: { lt: new Date('2028-06-30T12:00:00.000Z') } },
+            { revokedAt: { lt: new Date('2028-06-30T12:00:00.000Z') } },
+          ],
+        },
+      });
+      expect(mockPrisma.idempotencyRecord.deleteMany).toHaveBeenCalledWith({
+        where: { expiresAt: { lt: new Date('2028-06-29T12:00:00.000Z') } },
+      });
+    });
+
+    it('removes biometrics when consent is withdrawn or society membership ended', async () => {
+      jest.useFakeTimers().setSystemTime(new Date('2028-07-01T12:00:00Z'));
+      mockPrisma.$queryRaw.mockResolvedValueOnce([{ societyId: 'soc-1', userId: 'user-1' }]);
+      mockPrisma.biometricIdentity.findUnique.mockResolvedValueOnce({ id: 'bio-1', deviceUserId: '101' });
+      mockPrisma.device.findMany.mockResolvedValueOnce([{ id: 'dev-1' }]);
+
+      await service.sweep();
+
+      expect(mockPrisma.biometricTemplate.deleteMany).toHaveBeenCalledWith({ where: { societyId: 'soc-1', userId: 'user-1' } });
+      expect(mockPrisma.retiredBiometricIdentity.createMany).toHaveBeenCalledWith({
+        data: [{ societyId: 'soc-1', deviceUserId: '101' }],
+        skipDuplicates: true,
+      });
+      expect(mockPrisma.deviceSyncCommand.createMany).toHaveBeenCalledWith({
+        data: [{ deviceId: 'dev-1', kind: 'DELETE_USER', payload: { deviceUserId: '101' } }],
+      });
+      expect(mockPrisma.biometricIdentity.delete).toHaveBeenCalledWith({ where: { id: 'bio-1' } });
+    });
   });
 });

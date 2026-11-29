@@ -5,6 +5,7 @@ import { AppException } from '../../common/app.exception';
 import { AuditService } from '../../common/audit.service';
 import { DeviceSyncService } from './device-sync.service';
 import { ALLOCATED_USER_ID_PATTERN, DEVICE_USER_ID_PATTERN } from './vendor-event';
+import { lockBiometricSociety, requireBiometricConsent } from '../../privacy/biometric-privacy';
 
 /** Most terminals show 24 characters at best; longer names are rejected by some firmware. */
 const TERMINAL_NAME_MAX = 24;
@@ -56,7 +57,8 @@ export class BiometricIdentityService {
 
     const identity = await this.prisma.$transaction(async (tx) => {
       // Serialises allocation per society so two admins cannot be handed the same next ID.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('biometric-identity'), hashtext(${societyId}))`;
+      await lockBiometricSociety(tx, societyId);
+      await requireBiometricConsent(tx, societyId, userId);
 
       const existing = await tx.biometricIdentity.findUnique({
         where: { societyId_userId: { societyId, userId } },
@@ -70,6 +72,18 @@ export class BiometricIdentityService {
         }
         if (!existing.revokedAt) return existing;
         return tx.biometricIdentity.update({ where: { id: existing.id }, data: { revokedAt: null } });
+      }
+
+      if (requestedId !== undefined) {
+        const retired = await tx.retiredBiometricIdentity.findUnique({
+          where: { societyId_deviceUserId: { societyId, deviceUserId: requestedId } },
+        });
+        if (retired) {
+          throw AppException.conflict(
+            'DEVICE_USER_ID_TAKEN',
+            `Device user ID ${requestedId} was retired and cannot be reassigned`,
+          );
+        }
       }
 
       const deviceUserId = requestedId ?? (await this.nextFreeId(tx, societyId));
@@ -129,8 +143,13 @@ export class BiometricIdentityService {
 
   private async nextFreeId(tx: Prisma.TransactionClient, societyId: string): Promise<string> {
     const rows = await tx.$queryRaw<{ max: number | null }[]>`
-      SELECT MAX("deviceUserId"::bigint)::int AS max FROM "BiometricIdentity"
-      WHERE "societyId" = ${societyId}::uuid AND "deviceUserId" ~ '^[0-9]{1,9}$'`;
+      SELECT MAX(id_num)::int AS max FROM (
+        SELECT "deviceUserId"::bigint AS id_num FROM "BiometricIdentity"
+        WHERE "societyId" = ${societyId}::uuid AND "deviceUserId" ~ '^[0-9]{1,9}$'
+        UNION ALL
+        SELECT "deviceUserId"::bigint AS id_num FROM "RetiredBiometricIdentity"
+        WHERE "societyId" = ${societyId}::uuid AND "deviceUserId" ~ '^[0-9]{1,9}$'
+      ) ids`;
     const next = String((rows[0]?.max ?? 0) + 1);
     if (!ALLOCATED_USER_ID_PATTERN.test(next)) {
       throw AppException.conflict('DEVICE_USER_ID_EXHAUSTED', 'No numeric device user IDs left for this society');
