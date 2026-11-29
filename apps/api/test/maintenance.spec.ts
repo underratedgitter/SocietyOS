@@ -90,6 +90,22 @@ describe('MaintenanceService', () => {
     resetEnvCacheForTests();
   });
 
+  it('runs a fresh pass for a sweep requested while another is in flight', async () => {
+    let release!: () => void;
+    const firstPassBlocked = new Promise<void>((resolve) => { release = resolve; });
+    mockPrisma.gateCommand.updateMany
+      .mockImplementationOnce(async () => { await firstPassBlocked; return { count: 0 }; })
+      .mockResolvedValue({ count: 0 });
+
+    const scheduled = service.sweep();
+    const requested = service.sweep();
+    release();
+    await Promise.all([scheduled, requested]);
+
+    // The second caller must not return on the first pass's flag: it sees data written after that pass began.
+    expect(mockPrisma.gateCommand.updateMany).toHaveBeenCalledTimes(2);
+  });
+
   it('does not anonymize repeat visitors who still hold a pass inside the retention window', async () => {
     await service.sweep();
 
