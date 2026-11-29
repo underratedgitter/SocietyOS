@@ -1,0 +1,54 @@
+# Opt in with -f docker-compose.prod.yml -f docker-compose.observability.yml.
+services:
+  api:
+    environment:
+      OBSERVABILITY_ENABLED: "true"
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+    ports:
+      - "127.0.0.1:62900:9090"
+    volumes:
+      - ./infrastructure/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    networks: [private]
+
+  alertmanager:
+    image: prom/alertmanager:v0.35.0
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+    ports:
+      - "127.0.0.1:62903:9093"
+    volumes:
+      - "${OBS_ALERTMANAGER_CONFIG:-./infrastructure/observability/alertmanager.yml}:/etc/alertmanager/alertmanager.yml:ro"
+      - alertmanager_data:/alertmanager
+    networks: [private]
+
+  grafana:
+    image: grafana/grafana:13.3.1
+    restart: unless-stopped
+    environment:
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    ports:
+      - "127.0.0.1:62300:3000"
+    volumes:
+      - ./infrastructure/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/observability/grafana/dashboards:/var/lib/societyos-dashboards:ro
+      - grafana_data:/var/lib/grafana
+    networks: [private]
+
+volumes:
+  prometheus_data:
+  alertmanager_data:
+  grafana_data:

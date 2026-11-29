@@ -5,11 +5,15 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import express from 'express';
 import helmet from 'helmet';
-import { randomUUID } from 'crypto';
 import { AppModule } from './app.module';
 import { HttpExceptionFilter } from './common/http-exception.filter';
 import { getEnv } from './config';
 import { ACCESS_COOKIE } from './auth/auth.constants';
+import { createMetricsServer, METRICS_PORT } from './common/metrics';
+import { requestTelemetry } from './common/request-telemetry';
+import { PrismaService } from './common/prisma.service';
+import { RateLimitService } from './common/rate-limit.service';
+import { MqttService } from './devices/mqtt.service';
 
 async function bootstrap(): Promise<void> {
   const env = getEnv();
@@ -31,6 +35,8 @@ async function bootstrap(): Promise<void> {
   app.disable('x-powered-by');
   if (env.isProduction) app.set('trust proxy', 1);
 
+  app.use(requestTelemetry(env.isProduction ? (line) => process.stdout.write(line + '\n') : undefined));
+
   app.use(
     helmet({
       contentSecurityPolicy: false,
@@ -46,20 +52,12 @@ async function bootstrap(): Promise<void> {
     express.json({
       limit: '100kb',
       type: ['application/json', 'application/*+json'],
-      verify: (req: any, _res, buf) => {
+      verify: (req: express.Request & { rawBody?: Buffer }, _res, buf) => {
         req.rawBody = buf;
       },
     }),
   );
   app.use(express.urlencoded({ extended: false, limit: '50kb' }));
-  app.use((req, res, next) => {
-    const supplied = req.headers['x-request-id'];
-    const valid = typeof supplied === 'string' && /^[A-Za-z0-9._-]{8,80}$/.test(supplied);
-    req.headers['x-request-id'] = valid ? supplied : randomUUID();
-    res.setHeader('x-request-id', req.headers['x-request-id'] as string);
-    next();
-  });
-
   app.enableCors({
     origin: (origin, callback) => {
       if (!origin) return callback(null, true);
@@ -91,7 +89,7 @@ async function bootstrap(): Promise<void> {
       validationError: { target: false, value: false },
     }),
   );
-  app.useGlobalFilters(new HttpExceptionFilter());
+  app.useGlobalFilters(new HttpExceptionFilter(env.isProduction));
   app.enableShutdownHooks();
 
   if (env.swaggerEnabled) {
@@ -109,6 +107,46 @@ async function bootstrap(): Promise<void> {
   }
 
   await app.listen(env.port);
+  if (process.env.OBSERVABILITY_ENABLED === 'true') {
+    const prisma = app.get(PrismaService);
+    const mqtt = app.get(MqttService);
+    const rateLimit = app.get(RateLimitService);
+    // Bound database work so dependency failure does not also hide the API process metrics.
+    const probeOptions = { maxWait: 1_000, timeout: 2_000 };
+    const metrics = createMetricsServer({
+      checkPostgres: () => prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT 1`;
+        return true;
+      }, probeOptions),
+      outboxDepth: () => prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL statement_timeout = '1500ms'`;
+        const rows = await tx.notification.groupBy({
+          by: ['status'],
+          where: { status: { in: ['PENDING', 'FAILED'] } },
+          _count: { _all: true },
+        });
+        return {
+          pending: rows.find((row) => row.status === 'PENDING')?._count._all ?? 0,
+          failed: rows.find((row) => row.status === 'FAILED')?._count._all ?? 0,
+        };
+      }, probeOptions),
+      mqttConnected: () => mqtt.connected,
+      redisReady: () => rateLimit.redisReady,
+    });
+    app.getHttpServer().once('close', () => metrics.close());
+    try {
+      await new Promise<void>((resolve, reject) => {
+        metrics.once('error', reject);
+        metrics.listen(METRICS_PORT, '0.0.0.0', () => {
+          metrics.removeListener('error', reject);
+          resolve();
+        });
+      });
+    } catch (error) {
+      await app.close();
+      throw error;
+    }
+  }
   logger.log(`SocietyOS API listening on port ${env.port}`);
   if (env.swaggerEnabled) logger.log(`API documentation: http://localhost:${env.port}/api/docs`);
 }

@@ -1,3 +1,4 @@
+import { gateCommandOutcomes } from '../common/metrics';
 import * as crypto from 'crypto';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
@@ -342,9 +343,10 @@ export class BiometricsService implements OnModuleInit {
       } catch (cmdErr: unknown) {
         const errorMsg = cmdErr instanceof Error ? cmdErr.message : String(cmdErr);
         this.logger.warn(`Biometric GateCommand/MQTT dispatch failed: ${errorMsg}`);
-        await this.prisma.gateCommand.updateMany({
+        const expired = await this.prisma.gateCommand.updateMany({
           where: { id: commandIdBio, status: 'ISSUED' }, data: { status: 'EXPIRED' },
         });
+        gateCommandOutcomes.labels('failed').inc(expired.count);
         gateCommand = { status: 'FAILED', error: errorMsg };
       }
     } else {
