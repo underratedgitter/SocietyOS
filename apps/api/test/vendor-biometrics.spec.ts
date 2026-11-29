@@ -174,10 +174,23 @@ describe('BiometricIngestService', () => {
 });
 
 describe('BiometricIdentityService', () => {
-  function build(opts: { resident?: boolean; existing?: { id: string; deviceUserId: string; revokedAt: Date | null } | null; maxId?: number | null; createFails?: boolean }) {
+  function build(opts: {
+    resident?: boolean;
+    existing?: { id: string; deviceUserId: string; revokedAt: Date | null } | null;
+    maxId?: number | null;
+    createFails?: boolean;
+    consent?: { withdrawnAt: Date | null } | null;
+    retired?: boolean;
+  }) {
     const tx = {
       $executeRaw: jest.fn().mockResolvedValue(1),
       $queryRaw: jest.fn().mockResolvedValue([{ max: opts.maxId ?? null }]),
+      biometricConsent: {
+        findUnique: jest.fn().mockResolvedValue(opts.consent === undefined ? { societyId: SOCIETY, userId: USER, withdrawnAt: null } : opts.consent),
+      },
+      retiredBiometricIdentity: {
+        findUnique: jest.fn().mockResolvedValue(opts.retired ? { societyId: SOCIETY, deviceUserId: '77' } : null),
+      },
       biometricIdentity: {
         findUnique: jest.fn().mockResolvedValue(opts.existing ?? null),
         create: opts.createFails
@@ -242,6 +255,20 @@ describe('BiometricIdentityService', () => {
     const { service, tx } = build({});
     await expect(service.assign('admin', SOCIETY, USER, '1 OR 1=1')).rejects.toMatchObject({ code: 'INVALID_DEVICE_USER_ID' });
     expect(tx.biometricIdentity.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('requires active biometric consent before assigning a terminal id', async () => {
+    const { service } = build({ consent: null });
+    await expect(service.assign('admin', SOCIETY, USER)).rejects.toMatchObject({ code: 'BIOMETRIC_CONSENT_REQUIRED' });
+
+    const { service: withdrawnService } = build({ consent: { withdrawnAt: new Date() } });
+    await expect(withdrawnService.assign('admin', SOCIETY, USER)).rejects.toMatchObject({ code: 'BIOMETRIC_CONSENT_REQUIRED' });
+  });
+
+  it('refuses to reassign a retired terminal device user id', async () => {
+    const { service, tx } = build({ retired: true });
+    await expect(service.assign('admin', SOCIETY, USER, '77')).rejects.toMatchObject({ code: 'DEVICE_USER_ID_TAKEN' });
+    expect(tx.biometricIdentity.create).not.toHaveBeenCalled();
   });
 });
 

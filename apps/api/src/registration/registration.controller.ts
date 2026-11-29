@@ -48,6 +48,7 @@ export class RegistrationController {
     return {
       user: result.user,
       expiresIn: result.tokens.expiresIn,
+      privacyNoticeVersion: result.privacyNoticeVersion,
       society: result.society,
       flat: result.flat,
       ...(isMobileClient

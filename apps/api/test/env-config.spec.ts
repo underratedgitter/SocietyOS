@@ -27,6 +27,11 @@ const MANAGED_KEYS = [
   'DEVICE_SECRET_ENC_KEY',
   'MQTT_TLS_REJECT_UNAUTHORIZED',
   'STRIPE_SECRET_KEY',
+  'VISITOR_RETENTION_DAYS',
+  'EVENT_RETENTION_DAYS',
+  'EXPIRED_SESSION_RETENTION_DAYS',
+  'EXPIRED_IDEMPOTENCY_RETENTION_DAYS',
+  'ERASURE_COOLING_OFF_DAYS',
 ] as const;
 
 describe('loadEnv notification provider validation', () => {
@@ -47,6 +52,25 @@ describe('loadEnv notification provider validation', () => {
       else process.env[key] = value;
     }
     resetEnvCacheForTests();
+  });
+
+  it('defaults to the documented privacy periods and allows zero-day cooling-off', () => {
+    expect(loadEnv()).toMatchObject({ visitorRetentionDays: 180, eventRetentionDays: 365,
+      expiredSessionRetentionDays: 7, expiredIdempotencyRetentionDays: 0, erasureCoolingOffDays: 7 });
+    process.env.ERASURE_COOLING_OFF_DAYS = '0';
+    resetEnvCacheForTests();
+    expect(loadEnv().erasureCoolingOffDays).toBe(0);
+  });
+
+  it.each([
+    ['VISITOR_RETENTION_DAYS', '0'],
+    ['EVENT_RETENTION_DAYS', '1.5'],
+    ['EXPIRED_SESSION_RETENTION_DAYS', '-1'],
+    ['EXPIRED_IDEMPOTENCY_RETENTION_DAYS', '36501'],
+    ['ERASURE_COOLING_OFF_DAYS', '-1'],
+  ])('validates the privacy period %s', (key, value) => {
+    process.env[key] = value;
+    expect(() => loadEnv()).toThrow(key);
   });
 
   function useProduction(): void {

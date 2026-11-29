@@ -63,7 +63,9 @@ describe('Polls and expenses', () => {
     await resident.put(vote).send({ choices: [1] }).expect(200);
     const ballot = await prisma.pollVote.findFirstOrThrow({ where: { pollId: id } });
     expect(await prisma.pollVote.count({ where: { pollId: id } })).toBe(1);
-    await expect(prisma.pollVote.create({ data: ballot })).rejects.toMatchObject({ code: 'P2002' });
+    await expect(
+      prisma.pollVote.create({ data: { pollId: ballot.pollId, userId: ballot.userId, choices: ballot.choices } }),
+    ).rejects.toMatchObject({ code: 'P2002' });
     const listed = await resident.get(residentPolls).expect(200);
     expect(listed.body.items).toContainEqual(expect.objectContaining({ id, results: null, myChoices: [1] }));
     const adminList = await admin.get(`${base}/polls`).expect(200);

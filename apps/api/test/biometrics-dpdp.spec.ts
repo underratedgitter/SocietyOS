@@ -43,6 +43,10 @@ describe('Biometrics Service & DPDP Act 2023 Compliance (Unit)', () => {
         findMany: jest.fn().mockResolvedValue([]),
         findFirst: jest.fn().mockResolvedValue(null),
         upsert: jest.fn().mockResolvedValue({}),
+        count: jest.fn().mockResolvedValue(1),
+      },
+      biometricConsent: {
+        findUnique: jest.fn().mockResolvedValue({ societyId: 'soc-1', userId: 'user-1', withdrawnAt: null }),
       },
     };
 
@@ -1034,6 +1038,44 @@ describe('Biometrics Service & DPDP Act 2023 Compliance (Unit)', () => {
       const cutoff: Date = args.where.createdAt.lt;
       expect(args.where.passes).toEqual({ none: { validUntil: { gte: cutoff } } });
       expect(before - cutoff.getTime()).toBeGreaterThanOrEqual(90 * 24 * 3600 * 1000 - 1000);
+    });
+
+    it('rejects enrollment and denies cached verification when biometric consent is withdrawn', async () => {
+      mockPrisma.societyMembership.findUnique.mockResolvedValue(activeMembership);
+      mockPrisma.biometricConsent.findUnique.mockResolvedValueOnce({
+        societyId: 'soc-1', userId: 'user-1', withdrawnAt: new Date(),
+      });
+      await expect(
+        biometricsService.enrollResidentBiometric('admin-1', 'soc-1', {
+          userId: 'user-1',
+          type: 'FINGERPRINT',
+          templateHash: 'finger_hash_withdrawn_1',
+          algorithm: 'ZKFINGER_V10',
+        }),
+      ).rejects.toMatchObject({ code: 'BIOMETRIC_CONSENT_REQUIRED', status: 422 });
+
+      mockPrisma.biometricConsent.findUnique.mockResolvedValueOnce({
+        societyId: 'soc-1', userId: 'user-1', withdrawnAt: null,
+      });
+      await biometricsService.enrollResidentBiometric('admin-1', 'soc-1', {
+        userId: 'user-1',
+        type: 'FINGERPRINT',
+        templateHash: 'finger_hash_then_withdrawn',
+        algorithm: 'ZKFINGER_V10',
+      });
+
+      mockPrisma.accessPoint.findFirst.mockResolvedValue(gate);
+      mockPrisma.biometricConsent.findUnique.mockResolvedValueOnce({
+        societyId: 'soc-1', userId: 'user-1', withdrawnAt: new Date(),
+      });
+      const result = await biometricsService.verifyResidentBiometric('soc-1', {
+        accessPointId: 'ap-gate-1',
+        type: 'FINGERPRINT',
+        templateHash: 'finger_hash_then_withdrawn',
+      });
+      expect(result.decision).toBe('DENIED');
+      expect(result.reasonCode).toBe('BIOMETRIC_CONSENT_WITHDRAWN');
+      expect(mockPrisma.gateCommand.create).not.toHaveBeenCalled();
     });
   });
 });

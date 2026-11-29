@@ -21,4 +21,5 @@ export interface RegistrationFormState {
   societyId: string;
   flatId: string;
   relationship: 'OWNER' | 'TENANT' | 'FAMILY';
+  acceptedPrivacy: boolean;
 }

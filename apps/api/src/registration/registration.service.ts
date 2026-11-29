@@ -144,6 +144,14 @@ export class RegistrationService {
         },
       });
 
+      await tx.privacyAcknowledgement.create({
+        data: {
+          userId: user.id,
+          societyId: dto.societyId,
+          version: dto.privacyNoticeVersion,
+        },
+      });
+
       // Require society administrator approval before linking flat ownership or granting pass-generation rights
       // Unauthenticated resident self-registration cannot take over flat ownership directly
 
@@ -157,12 +165,13 @@ export class RegistrationService {
       action: 'USER_REGISTERED',
       entityType: 'User',
       entityId: result.user.id,
-      meta: { email, hasFlat: Boolean(dto.flatId) },
+      meta: { email, hasFlat: Boolean(dto.flatId), privacyNoticeVersion: dto.privacyNoticeVersion },
     }).catch(() => undefined);
 
     return {
       user: this.auth.toSafeUser(result.user),
       tokens: result.tokens,
+      privacyNoticeVersion: dto.privacyNoticeVersion,
       society,
       flat: flatInfo
         ? {

@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../common/audit.service';
 import { AppException } from '../common/app.exception';
+import { getEnv } from '../config';
 import { GateAdapterFactory } from './adapters/gate-adapter.factory';
 import { MqttService } from './mqtt.service';
 import { encryptDeviceSecret } from '../common/crypto.util';
@@ -106,6 +107,16 @@ export class BiometricsService implements OnModuleInit {
       throw AppException.notFound(
         'RESIDENT_NOT_FOUND',
         'Resident is not an active member of this society',
+      );
+    }
+
+    const consent = await this.prisma.biometricConsent.findUnique({
+      where: { societyId_userId: { societyId, userId: dto.userId } },
+    });
+    if (!consent || consent.withdrawnAt) {
+      throw AppException.unprocessable(
+        'BIOMETRIC_CONSENT_REQUIRED',
+        'The resident must grant biometric consent first',
       );
     }
 
@@ -273,6 +284,30 @@ export class BiometricsService implements OnModuleInit {
       return {
         decision: 'DENIED' as const,
         reasonCode: 'BIOMETRIC_NOT_RECOGNIZED',
+        accessEventId: denialEvent.id,
+      };
+    }
+
+    const activeConsent = await this.prisma.biometricConsent.findUnique({
+      where: { societyId_userId: { societyId, userId: enrollment.userId } },
+    });
+    if (!activeConsent || activeConsent.withdrawnAt) {
+      this.templateRegistry.delete(key);
+      const denialEvent = await this.prisma.accessEvent.create({
+        data: {
+          societyId,
+          accessPointId: dto.accessPointId,
+          decision: 'DENIED',
+          reasonCode: 'BIOMETRIC_CONSENT_WITHDRAWN',
+          source: 'BIOMETRIC_READER',
+          deviceId: origin?.deviceId,
+          requestId: origin?.requestId,
+          meta: { userId: enrollment.userId },
+        },
+      });
+      return {
+        decision: 'DENIED' as const,
+        reasonCode: 'BIOMETRIC_CONSENT_WITHDRAWN',
         accessEventId: denialEvent.id,
       };
     }
@@ -694,12 +729,28 @@ export class BiometricsService implements OnModuleInit {
     return adapter.getTelemetry();
   }
 
+  evictUser(societyId: string, userId: string): void {
+    for (const [key, entry] of this.templateRegistry.entries()) {
+      if (entry.societyId === societyId && entry.userId === userId) {
+        this.templateRegistry.delete(key);
+      }
+    }
+  }
+
+  evictAllForUser(userId: string): void {
+    for (const [key, entry] of this.templateRegistry.entries()) {
+      if (entry.userId === userId) {
+        this.templateRegistry.delete(key);
+      }
+    }
+  }
+
   async getDpdpComplianceReport(societyId: string) {
     const totalAccessEvents = await this.prisma.accessEvent.count({ where: { societyId } });
     const totalAuditLogs = await this.prisma.auditLog.count({ where: { societyId } });
-    const enrolledBiometrics = Array.from(this.templateRegistry.values()).filter(
-      (t) => t.societyId === societyId,
-    ).length;
+    const enrolledBiometrics = typeof this.prisma.biometricTemplate.count === 'function'
+      ? await this.prisma.biometricTemplate.count({ where: { societyId } })
+      : Array.from(this.templateRegistry.values()).filter((t) => t.societyId === societyId).length;
 
     return {
       societyId,
@@ -719,7 +770,7 @@ export class BiometricsService implements OnModuleInit {
     };
   }
 
-  async anonymizeExpiredVisitorData(societyId: string, daysRetention = 90) {
+  async anonymizeExpiredVisitorData(societyId: string, daysRetention = getEnv().visitorRetentionDays) {
     const cutoff = new Date(Date.now() - daysRetention * 24 * 3600 * 1000);
 
     // Visitor rows are reused for repeat visits, so createdAt alone is not the retention clock:

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowRight, KeyRound, ShieldCheck } from 'lucide-react';
 import { useSession, homeFor } from '@/components/session-provider';
+import { LegalFooter } from '@/components/legal-footer';
 import { Notice, errorMessage } from '@/components/ui';
 import { MfaStep, type MfaChallenge } from './mfa-step';
 
@@ -184,6 +185,7 @@ export default function LoginPage() {
                 </p>
               </div>
             )}
+            <LegalFooter compact />
           </div>
         )}
       </section>
