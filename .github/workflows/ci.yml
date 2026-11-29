@@ -82,11 +82,16 @@ jobs:
           DATABASE_URL: ${{ env.MIGRATION_DATABASE_URL }}
         run: pnpm --filter @societyos/api db:deploy
 
-      - name: Provision non-owner application role for RLS
+      # The API, its e2e suite and the browser tests connect as this non-owner role,
+      # so row-level security applies to them (docs/RLS.md).
+      - name: Create the RLS application role
         run: |
-          printf '%s\n' 'societyos_app_ci_password' | \
-            PGHOST=localhost PGPORT=5432 POSTGRES_USER=societyos POSTGRES_DB=societyos \
-            OWNER_PASSWORD=societyos sh infrastructure/scripts/setup-postgres-app-role.sh
+          umask 077
+          printf '%s\n' societyos > "$RUNNER_TEMP/owner_password"
+          printf '%s\n' societyos_app_ci_password > "$RUNNER_TEMP/app_password"
+          PGHOST=localhost PGPORT=5432 POSTGRES_USER=societyos POSTGRES_DB=societyos \
+            OWNER_PASSWORD_FILE="$RUNNER_TEMP/owner_password" APP_DB_PASSWORD_FILE="$RUNNER_TEMP/app_password" \
+            sh infrastructure/scripts/setup-postgres-app-role.sh
 
       - name: Seed demo data
         env:
