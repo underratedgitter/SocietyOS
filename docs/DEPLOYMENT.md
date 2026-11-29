@@ -136,8 +136,7 @@ Mosquitto refuses to start without the mounted password and ACL files; create
 them before the first `up`:
 
 ```bash
-SOCIETY_ID='<society UUID>' DEVICE_ID='<device UUID>' \
-  MQTT_API_PASSWORD='...' MQTT_DEVICE_PASSWORD='...' \
+MQTT_API_PASSWORD='...' \
   sh infrastructure/scripts/generate-mqtt-credentials.sh
 ```
 
@@ -148,11 +147,25 @@ your secret manager. The ACL gives the API read/write on `society/#`
 and gives devices access only to their own command, acknowledgement, event,
 health and telemetry topics.
 
-Use the bootstrap script once for the first broker identity. It refuses to
-overwrite existing password or ACL files. For subsequent controllers, add a
-distinct username with `mosquitto_passwd` (without `-c`) and append a device ACL block for its
-society and device IDs. Preserve permissions and reload the broker after both
-files are updated. Keep the password separate from the device's HTTP token.
+On a fresh install, this creates only the API identity so it can start before
+any society or device exists. The bootstrap script refuses to overwrite
+existing password or ACL files. After provisioning each controller, add its
+own username with `mosquitto_passwd` (without `-c`) and add the ACL below,
+using that controller's society and device UUIDs. Preserve permissions and
+reload the broker after updating both files. Keep the MQTT password separate
+from the controller's HTTP token.
+
+```text
+user device-<device UUID>
+topic read society/<society UUID>/device/<device UUID>/commands
+topic write society/<society UUID>/device/<device UUID>/acknowledgements
+topic write society/<society UUID>/device/<device UUID>/events
+topic write society/<society UUID>/device/<device UUID>/health
+topic write society/<society UUID>/device/<device UUID>/telemetry
+```
+
+When your IDs are already known, the initial bootstrap can create one device
+entry by passing `SOCIETY_ID`, `DEVICE_ID` and `MQTT_DEVICE_PASSWORD` together.
 
 The bundled broker listens on plaintext `1883` inside the private network only.
 If controllers connect over an untrusted network, either terminate MQTT TLS at

@@ -75,8 +75,8 @@ Treat them as risks to close before a public or multi-society rollout.
 - **MQTT is plaintext inside the compose network.** It must not be exposed
   directly. Controllers on an untrusted network need a TLS listener or a TLS
   terminator; otherwise broker credentials and traffic can be intercepted.
-- **Provision a broker identity per device.** The production bootstrap script
-  creates one scoped device identity. Add subsequent identities and ACLs using
+- **Provision a broker identity per device.** Start with the API identity and
+  create a scoped broker identity and ACL for every controller using
   the [deployment guide](docs/DEPLOYMENT.md#2-generate-broker-credentials).
 - **The six-digit PIN has a one-million-value space.** Verification is rate
   limited per credential and per actor and emits alerts, but PINs are

@@ -2,35 +2,46 @@
 set -eu
 
 # Usage:
-#   SOCIETY_ID='...' DEVICE_ID='...' MQTT_API_PASSWORD='...' MQTT_DEVICE_PASSWORD='...' \
+#   MQTT_API_PASSWORD='...' \
 #     sh infrastructure/scripts/generate-mqtt-credentials.sh
+# Optionally provision a device with SOCIETY_ID, DEVICE_ID and MQTT_DEVICE_PASSWORD.
 #
 # Both files end up owned by the broker's mosquitto user (uid 1883) with mode
 # 600: the broker drops root and must still read them (e.g. on SIGHUP), and
 # mosquitto 2.x warns or refuses when they are owned by someone else.
 
-: "${SOCIETY_ID:?Set SOCIETY_ID}"
-: "${DEVICE_ID:?Set DEVICE_ID}"
-DEVICE_USERNAME="${DEVICE_USERNAME:-device-${DEVICE_ID}}"
-case "$SOCIETY_ID$DEVICE_ID$DEVICE_USERNAME" in
-  *[!a-zA-Z0-9_-]*) echo 'MQTT IDs and username must use letters, digits, underscores or hyphens' >&2; exit 1 ;;
-esac
-if [ "$DEVICE_USERNAME" = 'societyos-api' ]; then
-  echo 'DEVICE_USERNAME is reserved for the API' >&2
-  exit 1
+DEVICE_USERNAME="${DEVICE_USERNAME:-}"
+if [ -n "${SOCIETY_ID:-}${DEVICE_ID:-}$DEVICE_USERNAME" ]; then
+  : "${SOCIETY_ID:?Set SOCIETY_ID}"
+  : "${DEVICE_ID:?Set DEVICE_ID}"
+  DEVICE_USERNAME="${DEVICE_USERNAME:-device-${DEVICE_ID}}"
+  case "$SOCIETY_ID$DEVICE_ID$DEVICE_USERNAME" in
+    *[!a-zA-Z0-9_-]*) echo 'MQTT IDs and username must use letters, digits, underscores or hyphens' >&2; exit 1 ;;
+  esac
+  if [ "$DEVICE_USERNAME" = 'societyos-api' ]; then
+    echo 'DEVICE_USERNAME is reserved for the API' >&2
+    exit 1
+  fi
 fi
 
 if [ "${DRY_RUN:-}" = "true" ] || [ "${DRY_RUN:-}" = "1" ]; then
   DIR="$(CDPATH= cd -- "$(dirname -- "$0")/../docker/mosquitto" && pwd)"
   echo "[DRY-RUN] Target mosquitto directory: $DIR"
   echo "[DRY-RUN] Would generate ACL configuration at $DIR/acl"
-  echo "[DRY-RUN] Isolated topic scope: society/$SOCIETY_ID/device/$DEVICE_ID/# for $DEVICE_USERNAME"
+  if [ -n "$DEVICE_USERNAME" ]; then
+    echo "[DRY-RUN] Isolated topic scope: society/$SOCIETY_ID/device/$DEVICE_ID/# for $DEVICE_USERNAME"
+  else
+    echo '[DRY-RUN] API identity only'
+  fi
   echo "[DRY-RUN] Would run eclipse-mosquitto:2.1.2-alpine container to generate hashed password file $DIR/passwd"
   exit 0
 fi
 
 : "${MQTT_API_PASSWORD:?Set MQTT_API_PASSWORD}"
-: "${MQTT_DEVICE_PASSWORD:?Set MQTT_DEVICE_PASSWORD}"
+DEVICE_PASS=''
+if [ -n "$DEVICE_USERNAME" ]; then
+  DEVICE_PASS="${MQTT_DEVICE_PASSWORD:?Set MQTT_DEVICE_PASSWORD}"
+fi
 
 DIR="$(CDPATH= cd -- "$(dirname -- "$0")/../docker/mosquitto" && pwd)"
 
@@ -50,6 +61,10 @@ cat > "$staging/acl" <<ACL
 user societyos-api
 topic readwrite society/#
 topic read \$SYS/#
+ACL
+
+if [ -n "$DEVICE_USERNAME" ]; then
+  cat >> "$staging/acl" <<ACL
 
 # Isolated device identity for controller $DEVICE_ID in society $SOCIETY_ID.
 # Least privilege: subscribe to its own commands, publish only its reports.
@@ -61,17 +76,28 @@ topic write society/$SOCIETY_ID/device/$DEVICE_ID/events
 topic write society/$SOCIETY_ID/device/$DEVICE_ID/health
 topic write society/$SOCIETY_ID/device/$DEVICE_ID/telemetry
 ACL
+fi
 
 chmod 600 "$staging/acl"
 
 docker run --rm -i \
   -e API_PASS="$MQTT_API_PASSWORD" \
-  -e DEVICE_PASS="$MQTT_DEVICE_PASSWORD" \
+  -e DEVICE_PASS="$DEVICE_PASS" \
   -e DEVICE_USER="$DEVICE_USERNAME" \
   -v "$staging:/mosquitto/config" \
   eclipse-mosquitto:2.1.2-alpine \
-  sh -c 'set -e; umask 077; touch /mosquitto/config/passwd; mosquitto_passwd -b /mosquitto/config/passwd societyos-api "$API_PASS"; mosquitto_passwd -b /mosquitto/config/passwd "$DEVICE_USER" "$DEVICE_PASS"; chown mosquitto:mosquitto /mosquitto/config/passwd /mosquitto/config/acl; chmod 600 /mosquitto/config/passwd /mosquitto/config/acl'
+  sh -c '
+    set -e
+    umask 077
+    touch /mosquitto/config/passwd
+    mosquitto_passwd -b /mosquitto/config/passwd societyos-api "$API_PASS"
+    if [ -n "$DEVICE_USER" ]; then
+      mosquitto_passwd -b /mosquitto/config/passwd "$DEVICE_USER" "$DEVICE_PASS"
+    fi
+    chown mosquitto:mosquitto /mosquitto/config/passwd /mosquitto/config/acl
+    chmod 600 /mosquitto/config/passwd /mosquitto/config/acl
+  '
 
 mv "$staging/passwd" "$staging/acl" "$DIR/"
 
-echo "Wrote $DIR/passwd and $DIR/acl for $DEVICE_USERNAME. Keep both files private and out of git."
+echo "Wrote $DIR/passwd and $DIR/acl. Keep both files private and out of git."

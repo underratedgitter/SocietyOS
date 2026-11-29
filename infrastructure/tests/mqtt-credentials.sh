@@ -13,8 +13,13 @@ chmod +x "$fixture/bin/docker"
 export PATH="$fixture/bin:$PATH"
 
 failed=0
-if SOCIETY_ID= DEVICE_ID= DRY_RUN=true sh "$script" > "$fixture/missing.log" 2>&1; then
-  echo 'Expected missing MQTT topic IDs to be rejected' >&2
+if SOCIETY_ID=fixture-society DEVICE_ID= DRY_RUN=true sh "$script" > "$fixture/missing.log" 2>&1; then
+  echo 'Expected incomplete MQTT topic IDs to be rejected' >&2
+  failed=1
+fi
+if ! SOCIETY_ID= DEVICE_ID= DEVICE_USERNAME= DRY_RUN=true sh "$script" > "$fixture/api.log" 2>&1 ||
+  ! grep -q 'API identity only' "$fixture/api.log"; then
+  echo 'Expected a fresh broker to support API-only bootstrap' >&2
   failed=1
 fi
 SOCIETY_ID=fixture-society DEVICE_ID=fixture-device DRY_RUN=true sh "$script" > "$fixture/dry.log"
