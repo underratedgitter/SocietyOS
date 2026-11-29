@@ -3,7 +3,7 @@ import { Reflector } from '@nestjs/core';
 import { PrismaService } from '../common/prisma.service';
 import { AppException } from '../common/app.exception';
 import { paramStr } from '../common/params';
-import { getRlsSocietyId, runWithRlsBypass, setRequestSocietyId } from '../common/rls-context';
+import { scopeRequestToOwner } from '../common/tenant-scope';
 import { AuthedRequest } from './jwt-auth.guard';
 import { ROLES_KEY } from './require-roles.decorator';
 
@@ -24,21 +24,14 @@ export class FlatScopeGuard implements CanActivate {
     const flatId = paramStr(req.params.flatId);
     if (!flatId) throw AppException.forbidden('MISSING_FLAT_SCOPE', 'Flat scope is required');
 
-    const flat = getRlsSocietyId()
-      ? await this.prisma.flat.findUnique({
-          where: { id: flatId },
-          include: { building: { select: { societyId: true } } },
-        })
-      : await runWithRlsBypass('GUARD_RESOLVE_FLAT', () =>
-          this.prisma.flat.findUnique({
-            where: { id: flatId },
-            include: { building: { select: { societyId: true } } },
-          }),
-        );
+    await scopeRequestToOwner(this.prisma, 'flat', flatId);
+    const flat = await this.prisma.flat.findUnique({
+      where: { id: flatId },
+      include: { building: { select: { societyId: true } } },
+    });
     if (!flat) throw AppException.forbidden('FLAT_NOT_FOUND', 'Flat not found in your society');
 
     const societyId = flat.building.societyId;
-    setRequestSocietyId(societyId);
     const membership = await this.prisma.societyMembership.findUnique({
       where: { societyId_userId: { societyId, userId: req.user.sub } },
     });

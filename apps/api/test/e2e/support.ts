@@ -2,6 +2,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { randomUUID } from 'crypto';
+import { PrismaClient } from '@prisma/client';
 import { AppModule } from '../../src/app.module';
 import { HttpExceptionFilter } from '../../src/common/http-exception.filter';
 import { MfaChallengeResponse } from '../../src/auth/mfa-challenge';
@@ -36,6 +37,15 @@ export async function createTestApp(): Promise<INestApplication> {
   app.useGlobalFilters(new HttpExceptionFilter());
   await app.init();
   return app;
+}
+
+/**
+ * Fixture and assertion client connected as the table owner (MIGRATION_DATABASE_URL),
+ * which row-level security does not apply to. The app under test keeps DATABASE_URL,
+ * the non-owner role, so every endpoint still runs under RLS.
+ */
+export function createOwnerPrisma(): PrismaClient {
+  return new PrismaClient({ datasourceUrl: process.env.MIGRATION_DATABASE_URL?.trim() || process.env.DATABASE_URL });
 }
 
 export async function login(

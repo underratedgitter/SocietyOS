@@ -3,7 +3,8 @@ import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/commo
 import * as mqtt from 'mqtt';
 import { GateCommandType, GateState } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
-import { getRlsSocietyId, runWithRlsBypass, runWithSociety } from '../common/rls-context';
+import { getRlsSocietyId, runWithSociety } from '../common/rls-context';
+import { ownerSocietyId } from '../common/tenant-scope';
 import { getEnv } from '../config';
 import {
   AckSignature,
@@ -99,55 +100,41 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
    */
   async publishCommand(commandId: string): Promise<{ topic: string; payload: SignableCommand & { signature: string } }> {
     if (!this.client || !this.connectedFlag) throw new Error('MQTT_BROKER_UNAVAILABLE');
+    // Callers run in the command's society already; anything else resolves it from the command.
+    const societyId = getRlsSocietyId() ?? await ownerSocietyId(this.prisma, 'gateCommand', commandId);
+    if (!societyId) throw new Error('COMMAND_NOT_FOUND');
+    return runWithSociety(societyId, () => this.publishScoped(commandId));
+  }
 
-    const command = getRlsSocietyId()
-      ? await this.prisma.gateCommand.findUnique({
-          where: { id: commandId },
+  private async publishScoped(commandId: string): Promise<{ topic: string; payload: SignableCommand & { signature: string } }> {
+    const command = await this.prisma.gateCommand.findUnique({
+      where: { id: commandId },
+      include: {
+        device: {
           include: {
-            device: {
-              include: {
-                credentials: {
-                  where: { revokedAt: null },
-                  orderBy: { createdAt: 'desc' },
-                  take: 1,
-                },
-              },
+            credentials: {
+              where: { revokedAt: null },
+              orderBy: { createdAt: 'desc' },
+              take: 1,
             },
-            accessPoint: true,
           },
-        })
-      : await runWithRlsBypass('MQTT_PUBLISH_COMMAND_LOOKUP', () =>
-          this.prisma.gateCommand.findUnique({
-            where: { id: commandId },
-            include: {
-              device: {
-                include: {
-                  credentials: {
-                    where: { revokedAt: null },
-                    orderBy: { createdAt: 'desc' },
-                    take: 1,
-                  },
-                },
-              },
-              accessPoint: true,
-            },
-          }),
-        );
+        },
+        accessPoint: true,
+      },
+    });
     if (!command) throw new Error('COMMAND_NOT_FOUND');
     if (command.status !== 'ISSUED') throw new Error('COMMAND_NOT_DISPATCHABLE');
     if (command.expiresAt <= new Date()) throw new Error('COMMAND_EXPIRED');
     if (command.device.status !== 'ACTIVE') throw new Error('DEVICE_DISABLED');
     if (command.device.societyId !== command.accessPoint.societyId) throw new Error('COMMAND_SCOPE_MISMATCH');
-    const link = await runWithSociety(command.device.societyId, () =>
-      this.prisma.deviceAccessPoint.findUnique({
-        where: {
-          deviceId_accessPointId: {
-            deviceId: command.deviceId,
-            accessPointId: command.accessPointId,
-          },
+    const link = await this.prisma.deviceAccessPoint.findUnique({
+      where: {
+        deviceId_accessPointId: {
+          deviceId: command.deviceId,
+          accessPointId: command.accessPointId,
         },
-      }),
-    );
+      },
+    });
     if (!link) throw new Error('COMMAND_SCOPE_MISMATCH');
 
     const credential = command.device.credentials[0];
@@ -169,12 +156,10 @@ export class MqttService implements OnModuleInit, OnModuleDestroy {
     // Persist the exact signed payload before publishing. If this write fails
     // no command reaches a gate; publishing first would let a gate open even
     // though the caller sees a failed dispatch and the use is compensated.
-    await runWithSociety(command.device.societyId, () =>
-      this.prisma.gateCommand.update({
-        where: { id: command.id },
-        data: { signedPayload: payload as never },
-      }),
-    );
+    await this.prisma.gateCommand.update({
+      where: { id: command.id },
+      data: { signedPayload: payload as never },
+    });
     await this.publishRaw(topic, payload, 1);
     return { topic, payload };
   }

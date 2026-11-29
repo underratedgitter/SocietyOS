@@ -30,20 +30,16 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer);
   }
 
-  async sweep(): Promise<void> {
+  /** Expiry and retention span every society, so the sweep runs as an RLS bypass. */
+  sweep(): Promise<void> {
+    return runWithRlsBypass('MAINTENANCE_SWEEP', () => this.sweepAllSocieties());
+  }
+
+  private async sweepAllSocieties(): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
-      await runWithRlsBypass('MAINTENANCE_SWEEP', () => this.runSweep());
-    } catch (error) {
-      this.logger.warn(`Maintenance sweep failed: ${String(error)}`);
-    } finally {
-      this.running = false;
-    }
-  }
-
-  private async runSweep(): Promise<void> {
-    const now = new Date();
+      const now = new Date();
       const expiredCommands = await this.prisma.gateCommand.updateMany({
         where: { status: { in: ['ISSUED', 'ACKNOWLEDGED'] }, expiresAt: { lt: now } },
         data: { status: 'EXPIRED' },
@@ -213,5 +209,10 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
         UPDATE "Notification" SET payload = payload - 'pin' - 'passUrl'
         WHERE "createdAt" < ${notifCutoff} AND jsonb_typeof(payload) = 'object'
           AND (payload ? 'pin' OR payload ? 'passUrl')`;
+    } catch (error) {
+      this.logger.warn(`Maintenance sweep failed: ${String(error)}`);
+    } finally {
+      this.running = false;
+    }
   }
 }

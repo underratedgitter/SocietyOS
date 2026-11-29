@@ -2,23 +2,24 @@ process.env.RATE_LIMIT_ENABLED = 'false';
 process.env.MQTT_URL = '';
 
 import { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import request from 'supertest';
 import { totpAtStep } from '../../src/auth/totp';
-import { PrismaService } from '../../src/common/prisma.service';
-import { createTestApp, login, setCookies, uniqueSuffix, USERS } from './support';
+import { createTestApp, login, setCookies, uniqueSuffix, USERS, createOwnerPrisma } from './support';
 
 describe('Privileged MFA (integration)', () => {
   let app: INestApplication;
-  let prisma: PrismaService;
+  let prisma: PrismaClient;
 
   beforeAll(async () => {
     app = await createTestApp();
-    prisma = app.get(PrismaService);
+    prisma = createOwnerPrisma();
   });
 
   afterAll(async () => {
     await app?.close();
+    await prisma?.$disconnect();
   });
 
   it('enrolls on first sign-in and invalidates the session and pending challenge on reset', async () => {

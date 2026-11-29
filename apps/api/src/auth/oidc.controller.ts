@@ -101,7 +101,7 @@ export class OidcController {
     @Param('id', new ParseUUIDPipe()) id: string, @CurrentUser() user: JwtUser, @Req() req: AuthedRequest,
   ) {
     this.assertOrigin(req);
-    await runWithRlsBypass('AUTH_OIDC_AUDIT', () => this.prisma.$transaction(async (tx) => {
+    await runWithRlsBypass('AUTH_SESSION', () => this.prisma.$transaction(async (tx) => {
       const result = await tx.oidcIdentity.deleteMany({ where: { id, userId: user.sub } });
       if (result.count !== 1) throw AppException.notFound('OIDC_IDENTITY_NOT_FOUND', 'Linked identity not found.');
       await tx.auditLog.create({
@@ -150,7 +150,7 @@ export class OidcController {
       setAuthCookies(res, result);
       return { user: result.user, expiresIn: result.expiresIn };
     } catch (error) {
-      await runWithRlsBypass('AUTH_OIDC_AUDIT', () => this.prisma.auditLog.create({
+      await runWithRlsBypass('AUTH_SIGN_IN', () => this.prisma.auditLog.create({
         data: {
           actorUserId: link?.userId,
           action: link ? 'OIDC_LINK_FAILED' : 'OIDC_SIGN_IN_FAILED',
@@ -176,7 +176,7 @@ export class OidcController {
 
   private async saveLink(claims: OidcIdentityClaims, link: LinkAuthorization): Promise<void> {
     try {
-      await runWithRlsBypass('AUTH_OIDC_AUDIT', () => this.prisma.$transaction(async (tx) => {
+      await runWithRlsBypass('AUTH_SESSION', () => this.prisma.$transaction(async (tx) => {
         const [user] = await tx.$queryRaw<{ passwordHash: string }[]>`
           SELECT u."passwordHash" FROM "Session" s JOIN "User" u ON u."id" = s."userId"
           WHERE s."id" = ${link.sessionId}::uuid AND u."id" = ${link.userId}::uuid

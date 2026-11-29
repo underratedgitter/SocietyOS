@@ -273,20 +273,16 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async drain(): Promise<void> {
+  /** The outbox dispatcher delivers for every society, so it runs as an RLS bypass. */
+  drain(): Promise<void> {
+    return runWithRlsBypass('NOTIFICATION_OUTBOX_DRAIN', () => this.drainAllSocieties());
+  }
+
+  private async drainAllSocieties(): Promise<void> {
     if (this.running) return;
     this.running = true;
     try {
-      await runWithRlsBypass('NOTIFICATION_OUTBOX_DRAIN', () => this.drainPending());
-    } catch (error) {
-      this.logger.warn(`Outbox drain failed: ${String(error)}`);
-    } finally {
-      this.running = false;
-    }
-  }
-
-  private async drainPending(): Promise<void> {
-    const now = new Date();
+      const now = new Date();
       const pending = await this.prisma.notification.findMany({
         where: {
           status: 'PENDING',
@@ -345,6 +341,11 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
           this.logger.warn(`Notification ${notification.id} delivery failed (attempt ${attempts}): ${String(error)}`);
         }
       }
+    } catch (error) {
+      this.logger.warn(`Outbox drain failed: ${String(error)}`);
+    } finally {
+      this.running = false;
+    }
   }
 
   /** Removes plaintext credentials (PIN, and the pass link that carries the QR token). */

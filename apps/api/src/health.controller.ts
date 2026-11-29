@@ -36,11 +36,9 @@ export class HealthController {
     components.mqtt = this.mqtt.connected ? 'ok' : 'degraded';
 
     try {
-      const failedCount = await runWithRlsBypass('READYZ_OUTBOX_CHECK', () =>
-        this.prisma.notification.count({
-          where: { status: 'FAILED' },
-        }),
-      );
+      const failedCount = await runWithRlsBypass('OUTBOX_METRICS', () => this.prisma.notification.count({
+        where: { status: 'FAILED' },
+      }));
       components.notificationsOutbox = failedCount > 50 ? 'alert_deadletters' : 'ok';
     } catch {
       components.notificationsOutbox = 'unknown';

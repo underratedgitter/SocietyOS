@@ -1,12 +1,12 @@
 import type { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import request from 'supertest';
 import { totpAtStep } from '../../src/auth/totp';
-import { PrismaService } from '../../src/common/prisma.service';
 import { RateLimitService } from '../../src/common/rate-limit.service';
 import { resetEnvCacheForTests } from '../../src/config/env';
 import { startTestIssuer } from '../oidc-issuer.fixture';
-import { type Agent, cookieValue, createTestApp, login, setCookies, USERS, uniqueSuffix } from './support';
+import { type Agent, cookieValue, createTestApp, login, setCookies, USERS, uniqueSuffix, createOwnerPrisma } from './support';
 
 const PATH = '/api/v1/auth/oidc';
 const ORIGIN = 'http://localhost:3000';
@@ -14,7 +14,7 @@ const COOKIE = 'societyos-oidc';
 
 describe('OIDC sign-in and account linking', () => {
   let app: INestApplication;
-  let prisma: PrismaService;
+  let prisma: PrismaClient;
   let issuer: Awaited<ReturnType<typeof startTestIssuer>>;
   let server: ReturnType<INestApplication['getHttpServer']>;
   let original: Record<string, string | undefined>;
@@ -35,7 +35,7 @@ describe('OIDC sign-in and account linking', () => {
     Object.assign(process.env, config);
     resetEnvCacheForTests();
     app = await createTestApp();
-    prisma = app.get(PrismaService);
+    prisma = createOwnerPrisma();
     server = app.getHttpServer();
     const limits = app.get(RateLimitService);
     for (const ip of ['127.0.0.1', '::ffff:127.0.0.1']) {
@@ -47,6 +47,7 @@ describe('OIDC sign-in and account linking', () => {
   afterAll(async () => {
     await prisma?.oidcIdentity.deleteMany({ where: { issuer: issuer.issuer } });
     await app?.close();
+    await prisma?.$disconnect();
     await issuer?.close();
     for (const [key, value] of Object.entries(original ?? {})) {
       if (value === undefined) delete process.env[key];

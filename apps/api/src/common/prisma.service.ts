@@ -23,7 +23,9 @@ type TxCallback = (tx: Prisma.TransactionClient) => Promise<unknown>;
 
 /** The values PrismaService writes with set_config, or null when there is no tenant and no bypass. */
 export function rlsSettings(ctx: RlsContext | undefined): RlsSettings | null {
-  const societyId = isRlsUuid(ctx?.societyId) ? ctx.societyId : '';
+  const societyId = isRlsUuid(ctx?.societyId)
+    ? ctx.societyId
+    : (ctx?.memberSocietyIds ?? []).filter(isRlsUuid).join(',');
   if (!ctx || (!societyId && !ctx.bypassReason)) return null;
   return {
     societyId: ctx.bypassReason ? '' : societyId,
@@ -66,7 +68,7 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
         if (prop === '$transaction') return this.transaction.bind(this);
         const value: unknown = Reflect.get(target, prop, receiver);
         if (RAW_METHODS.has(prop) && typeof value === 'function') {
-          return (...args: unknown[]) => this.scoped('raw', (value as QueryFn).apply(target, args));
+          return (...args: unknown[]) => this.scoped(null, (value as QueryFn).apply(target, args));
         }
         const model = DELEGATES.get(prop);
         if (model && value && typeof value === 'object') {
@@ -102,10 +104,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   }
 
   /** Wraps a lazy PrismaPromise so awaiting it runs set_config and the query in one transaction. */
-  private scoped<T>(model: string, query: Prisma.PrismaPromise<T>): Prisma.PrismaPromise<T> {
+  private scoped<T>(model: string | null, query: Prisma.PrismaPromise<T>): Prisma.PrismaPromise<T> {
     const settings = rlsSettings(getRlsContext());
     if (!settings) {
-      if (!GLOBAL_MODELS.has(model)) this.warnMissingContext(model);
+      if (model && !GLOBAL_MODELS.has(model)) this.warnMissingContext(model);
       return query;
     }
     let result: Promise<T> | undefined;
@@ -133,7 +135,6 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     options?: { maxWait?: number; timeout?: number; isolationLevel?: Prisma.TransactionIsolationLevel },
   ): Promise<unknown> {
     const settings = rlsSettings(getRlsContext());
-    if (!settings) this.warnMissingContext('$transaction');
     if (Array.isArray(arg)) {
       if (!settings) return super.$transaction(arg, options);
       const rows = await super.$transaction([setConfig(this, settings), ...arg], options);

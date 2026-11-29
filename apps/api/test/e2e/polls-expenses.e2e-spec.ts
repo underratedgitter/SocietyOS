@@ -1,12 +1,12 @@
 import { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
-import { PrismaService } from '../../src/common/prisma.service';
-import { Agent, createTestApp, login, USERS } from './support';
+import { Agent, createTestApp, login, USERS, createOwnerPrisma } from './support';
 
 describe('Polls and expenses', () => {
   let app: INestApplication;
-  let prisma: PrismaService;
+  let prisma: PrismaClient;
   let admin: Agent;
   let resident: Agent;
   let otherAdmin: Agent;
@@ -18,7 +18,7 @@ describe('Polls and expenses', () => {
 
   beforeAll(async () => {
     app = await createTestApp();
-    prisma = app.get(PrismaService);
+    prisma = createOwnerPrisma();
     admin = request.agent(app.getHttpServer());
     resident = request.agent(app.getHttpServer());
     otherAdmin = request.agent(app.getHttpServer());
@@ -40,6 +40,7 @@ describe('Polls and expenses', () => {
 
   afterAll(async () => {
     await app?.close();
+    await prisma?.$disconnect();
   });
 
   it('isolates tenant and flat, keeps one ballot under concurrent requests, and releases results at close', async () => {

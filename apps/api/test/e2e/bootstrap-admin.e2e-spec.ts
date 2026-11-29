@@ -4,9 +4,13 @@ import { randomBytes } from 'node:crypto';
 
 describe('bootstrap-admin CLI', () => {
   const schema = `bootstrap_test_${randomBytes(8).toString('hex')}`;
+  // The CLI connects as the app role (DATABASE_URL); fixtures and DDL run as the owner.
   const url = new URL(process.env.DATABASE_URL!);
   url.searchParams.set('schema', schema);
-  const prisma = new PrismaClient({ datasourceUrl: url.toString() });
+  const ownerUrl = new URL(process.env.MIGRATION_DATABASE_URL?.trim() || process.env.DATABASE_URL!);
+  ownerUrl.searchParams.set('schema', schema);
+  const appRole = decodeURIComponent(url.username);
+  const prisma = new PrismaClient({ datasourceUrl: ownerUrl.toString() });
 
   function bootstrap(email: string): Promise<number | null> {
     return new Promise((resolve, reject) => {
@@ -27,6 +31,14 @@ describe('bootstrap-admin CLI', () => {
     await prisma.$executeRawUnsafe(`CREATE SCHEMA "${schema}"`);
     await prisma.$executeRawUnsafe(`CREATE TABLE "${schema}"."User" (LIKE public."User" INCLUDING ALL)`);
     await prisma.$executeRawUnsafe(`CREATE TABLE "${schema}"."AuditLog" (LIKE public."AuditLog" INCLUDING ALL)`);
+    // LIKE copies no policies: mirror the AuditLog policy so the CLI must use its bypass.
+    await prisma.$executeRawUnsafe(`ALTER TABLE "${schema}"."AuditLog" ENABLE ROW LEVEL SECURITY`);
+    await prisma.$executeRawUnsafe(`CREATE POLICY tenant_isolation ON "${schema}"."AuditLog" FOR ALL
+      USING (public.societyos_rls_bypass() OR "societyId" = public.societyos_rls_society())`);
+    await prisma.$executeRawUnsafe(`GRANT USAGE ON SCHEMA "${schema}" TO "${appRole}"`);
+    await prisma.$executeRawUnsafe(
+      `GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA "${schema}" TO "${appRole}"`,
+    );
   });
 
   afterAll(async () => {

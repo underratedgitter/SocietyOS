@@ -26,7 +26,7 @@ export class PrivacyService {
     if (!limit.allowed) throw AppException.tooMany('Export limit reached. Try again later.');
     // A self-export spans every society the subject belongs to; an offline export is one society's.
     const run = <T>(fn: () => Promise<T>) =>
-      societyId ? runWithSociety(societyId, fn) : runWithRlsBypass('PRIVACY_SELF_EXPORT', fn);
+      societyId ? runWithSociety(societyId, fn) : runWithRlsBypass('PRIVACY_EXPORT', fn);
     return run(() => this.prisma.$transaction(async (tx) => {
       if (societyId) {
         await this.requireAdmin(tx, actorId, societyId);
@@ -52,7 +52,7 @@ export class PrivacyService {
     if (name === undefined && phone === undefined && email === undefined) {
       throw AppException.badRequest('NO_PROFILE_CHANGES', 'Provide a name, phone or email');
     }
-    return runWithRlsBypass('PRIVACY_PROFILE_CORRECTION', () => this.prisma.$transaction(async (tx) => {
+    return runWithRlsBypass('PRIVACY_PROFILE', () => this.prisma.$transaction(async (tx) => {
       const user = await tx.user.findUniqueOrThrow({ where: { id: userId }, select: { passwordHash: true } });
       if (email !== undefined && (!currentPassword || !(await bcrypt.compare(currentPassword, user.passwordHash)))) {
         throw AppException.forbidden('PASSWORD_REQUIRED', 'Confirm your current password to change your email');

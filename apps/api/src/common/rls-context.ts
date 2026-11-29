@@ -13,6 +13,8 @@ import { AppException } from './app.exception';
  */
 export interface RlsContext {
   societyId?: string;
+  /** Read-only scope for a user-wide listing: the caller's active member societies. */
+  memberSocietyIds?: readonly string[];
   userId?: string;
   /** Set only by runWithRlsBypass; names the audited bypass site. */
   bypassReason?: string;
@@ -79,6 +81,18 @@ export function runWithSociety<T>(societyId: string, fn: () => Promise<T>): Prom
 }
 
 /**
+ * Runs a user-wide listing (passes or societies across every society the caller
+ * belongs to) with `app.society_id` set to those societies. Policies let it read
+ * their rows and write none, because writes need exactly one society in scope.
+ * The ids must come from the caller's active memberships (AuthzService.memberSocietyIds).
+ */
+export function runWithMemberSocieties<T>(societyIds: readonly string[], fn: () => Promise<T>): Promise<T> {
+  const current = storage.getStore();
+  if (current?.societyId) return Promise.reject(crossTenant());
+  return storage.run({ memberSocietyIds: societyIds.filter(isRlsUuid), userId: current?.userId }, fn);
+}
+
+/**
  * Explicit, audited RLS bypass (`app.bypass_rls = 'on'`) for the cross-tenant paths
  * listed in docs/RLS.md. The reason is an UPPER_SNAKE identifier that must appear in
  * that inventory (test/rls-inventory.spec.ts enforces it). The scope ends with fn and
@@ -91,6 +105,24 @@ export function runWithRlsBypass<T>(reason: string, fn: () => Promise<T>): Promi
     return Promise.reject(new Error(`Invalid RLS bypass reason: ${reason}`));
   }
   return storage.run({ userId: storage.getStore()?.userId, bypassReason: reason }, fn);
+}
+
+/**
+ * Method decorator form of runWithRlsBypass, for service entry points that are
+ * cross-tenant as a whole (sign-in, session refresh). Grep marker: `@RlsBypass(`.
+ */
+export function RlsBypass(reason: string) {
+  return <A extends unknown[], R>(
+    _target: object,
+    _key: string | symbol,
+    descriptor: TypedPropertyDescriptor<(...args: A) => Promise<R>>,
+  ): void => {
+    const method = descriptor.value;
+    if (!method) return;
+    descriptor.value = function (this: unknown, ...args: A): Promise<R> {
+      return runWithRlsBypass(reason, () => method.apply(this, args));
+    };
+  };
 }
 
 /** Gives each HTTP request its own empty context before guards run. */

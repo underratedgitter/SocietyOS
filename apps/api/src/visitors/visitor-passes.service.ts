@@ -4,7 +4,10 @@ import { PrismaService } from '../common/prisma.service';
 import { AuthzService } from '../common/authz.service';
 import { AppException } from '../common/app.exception';
 import { AuditService } from '../common/audit.service';
-import { runWithRlsBypass, runWithSociety, setRequestSocietyId } from '../common/rls-context';
+import {
+  getRlsSocietyId, runWithMemberSocieties, runWithRlsBypass, runWithSociety, setRequestSocietyId,
+} from '../common/rls-context';
+import { activeMemberships } from '../common/tenant-scope';
 import { JwtUser } from '../auth/jwt-auth.guard';
 import { CredentialsService, GeneratedCredential } from './credentials.service';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -280,20 +283,25 @@ export class VisitorPassesService {
     if (query.societyId) {
       return runWithSociety(query.societyId, () => this.listScoped(caller, query));
     }
-    return runWithRlsBypass('PASS_LIST_CROSS_SOCIETY', () => this.listScoped(caller, query));
+    const memberships = await activeMemberships(this.prisma, caller.sub);
+    return runWithMemberSocieties(memberships.map((m) => m.societyId), () => this.listScoped(caller, query, memberships));
   }
 
-  private async listScoped(caller: JwtUser, query: ListPassesQueryDto) {
+  private async listScoped(
+    caller: JwtUser,
+    query: ListPassesQueryDto,
+    memberships: { societyId: string; role: string }[] = [],
+  ) {
     const limit = query.limit ?? 50;
     const where: Prisma.VisitorPassWhereInput = {};
-    const context = query.societyId ? await this.authz.society(caller.sub, query.societyId) : null;
     const ownFlats = await this.prisma.residentFlatMembership.findMany({
       where: { userId: caller.sub, endedAt: null },
       select: { flatId: true },
     });
     const ownFlatIds = ownFlats.map((link) => link.flatId);
 
-    if (query.societyId && context) {
+    if (query.societyId) {
+      const context = await this.authz.society(caller.sub, query.societyId);
       if (context.role === 'RESIDENT') {
         where.societyId = query.societyId;
         where.flatId = { in: ownFlatIds };
@@ -312,10 +320,6 @@ export class VisitorPassesService {
       }
       if (query.flatId) where.flatId = query.flatId;
     } else {
-      const memberships = await this.prisma.societyMembership.findMany({
-        where: { userId: caller.sub, status: 'ACTIVE' },
-        select: { societyId: true, role: true },
-      });
       const staffSocieties = memberships.filter((m) => m.role !== 'RESIDENT').map((m) => m.societyId);
       const residentSocieties = memberships.filter((m) => m.role === 'RESIDENT').map((m) => m.societyId);
       const scopes: Prisma.VisitorPassWhereInput[] = [];
@@ -628,9 +632,10 @@ export class VisitorPassesService {
   }
 
   private async loadPassOr404(passId: string) {
-    const pass = await runWithRlsBypass('RESOLVE_PASS_TENANT', () =>
-      this.prisma.visitorPass.findUnique({ where: { id: passId } }),
-    );
+    // A pass id is the only tenant hint on these routes. Read it once (TENANT_RESOLVE) and
+    // bind the request to its society; callers authorize before using it (assertCanManage).
+    const load = () => this.prisma.visitorPass.findUnique({ where: { id: passId } });
+    const pass = await (getRlsSocietyId() ? load() : runWithRlsBypass('TENANT_RESOLVE', load));
     if (!pass) throw AppException.notFound('PASS_NOT_FOUND', 'Visitor pass not found');
     setRequestSocietyId(pass.societyId);
     return pass;

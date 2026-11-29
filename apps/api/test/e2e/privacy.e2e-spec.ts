@@ -1,14 +1,14 @@
 import { INestApplication } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import * as bcrypt from 'bcryptjs';
 import request from 'supertest';
-import { PrismaService } from '../../src/common/prisma.service';
 import { BIOMETRIC_NOTICE_VERSION, PRIVACY_NOTICE_VERSION, TOMBSTONE } from '../../src/privacy/privacy-policy';
-import { Agent, createTestApp, login, testSlug, uniqueSuffix, USERS } from './support';
+import { Agent, createTestApp, login, testSlug, uniqueSuffix, USERS, createOwnerPrisma } from './support';
 
 describe('DPDP Privacy Data Rights (e2e)', () => {
   let app: INestApplication;
-  let prisma: PrismaService;
+  let prisma: PrismaClient;
   let platform: Agent;
   let adminA: Agent;
   let adminB: Agent;
@@ -18,7 +18,7 @@ describe('DPDP Privacy Data Rights (e2e)', () => {
 
   beforeAll(async () => {
     app = await createTestApp();
-    prisma = app.get(PrismaService);
+    prisma = createOwnerPrisma();
     platform = request.agent(app.getHttpServer());
     adminA = request.agent(app.getHttpServer());
     adminB = request.agent(app.getHttpServer());
@@ -46,6 +46,7 @@ describe('DPDP Privacy Data Rights (e2e)', () => {
 
   afterAll(async () => {
     await app?.close();
+    await prisma?.$disconnect();
   });
 
   it('acknowledges privacy notice at registration and enforces export, consent, poll anonymization and erasure', async () => {

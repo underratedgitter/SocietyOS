@@ -90,28 +90,26 @@ export class JwtAuthGuard implements CanActivate {
     // Reload server-side state so revoked sessions (logout, rotation, password change),
     // disabled accounts, role changes and forced password changes take effect without
     // waiting for token expiry.
-    const session = await runWithRlsBypass('AUTH_SESSION_VALIDATION', () =>
-      this.prisma.session.findUnique({
-        where: { id: payload.sid },
-        select: {
-          userId: true,
-          mfaEnrollmentId: true,
-          revokedAt: true,
-          expiresAt: true,
-          user: {
-            select: {
-              id: true,
-              email: true,
-              name: true,
-              isPlatformAdmin: true,
-              mustChangePassword: true,
-              mfaEnrollmentId: true,
-              memberships: { where: { status: 'ACTIVE' }, select: { role: true } },
-            },
+    const session = await runWithRlsBypass('AUTH_SESSION', () => this.prisma.session.findUnique({
+      where: { id: payload.sid },
+      select: {
+        userId: true,
+        mfaEnrollmentId: true,
+        revokedAt: true,
+        expiresAt: true,
+        user: {
+          select: {
+            id: true,
+            email: true,
+            name: true,
+            isPlatformAdmin: true,
+            mustChangePassword: true,
+            mfaEnrollmentId: true,
+            memberships: { where: { status: 'ACTIVE' }, select: { role: true } },
           },
         },
-      }),
-    );
+      },
+    }));
     if (
       !session ||
       session.userId !== payload.sub ||

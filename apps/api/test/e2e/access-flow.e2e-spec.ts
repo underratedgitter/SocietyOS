@@ -2,11 +2,12 @@ process.env.RATE_LIMIT_ENABLED = 'false';
 process.env.MQTT_URL = '';
 
 import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { PrismaClient } from '@prisma/client';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module';
-import { PrismaService } from '../../src/common/prisma.service';
 import { HttpExceptionFilter } from '../../src/common/http-exception.filter';
+import { createOwnerPrisma } from './support';
 
 // Integration tests exercise the HTTP decision engine without broker or rate-limit interference.
 process.env.DATABASE_URL =
@@ -94,7 +95,7 @@ describe('SocietyOS access control (integration)', () => {
   let flatId: string;
   let societyId: string;
   let gateIds: string[];
-  let prisma: PrismaService;
+  let prisma: PrismaClient;
   let originalSettings: unknown;
 
   beforeAll(async () => {
@@ -124,7 +125,7 @@ describe('SocietyOS access control (integration)', () => {
     // A reused local database can already hold this flat's daily pass quota
     // from earlier runs. Raise it for the duration of the suite and restore
     // the seeded policy afterwards so the tests do not require a pristine DB.
-    prisma = app.get(PrismaService);
+    prisma = createOwnerPrisma();
     const society = await prisma.society.findUnique({
       where: { id: societyId },
       select: { settings: true },
@@ -147,6 +148,7 @@ describe('SocietyOS access control (integration)', () => {
         .catch(() => undefined);
     }
     await app.close();
+    await prisma?.$disconnect();
   });
 
   it('reports health and readiness without exposing internals', async () => {

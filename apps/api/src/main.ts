@@ -119,21 +119,18 @@ async function bootstrap(): Promise<void> {
         await tx.$queryRaw`SELECT 1`;
         return true;
       }, probeOptions),
-      outboxDepth: () =>
-        runWithRlsBypass('METRICS_OUTBOX_DEPTH', () =>
-          prisma.$transaction(async (tx) => {
-            await tx.$executeRaw`SET LOCAL statement_timeout = '1500ms'`;
-            const rows = await tx.notification.groupBy({
-              by: ['status'],
-              where: { status: { in: ['PENDING', 'FAILED'] } },
-              _count: { _all: true },
-            });
-            return {
-              pending: rows.find((row) => row.status === 'PENDING')?._count._all ?? 0,
-              failed: rows.find((row) => row.status === 'FAILED')?._count._all ?? 0,
-            };
-          }, probeOptions),
-        ),
+      outboxDepth: () => runWithRlsBypass('OUTBOX_METRICS', () => prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SET LOCAL statement_timeout = '1500ms'`;
+        const rows = await tx.notification.groupBy({
+          by: ['status'],
+          where: { status: { in: ['PENDING', 'FAILED'] } },
+          _count: { _all: true },
+        });
+        return {
+          pending: rows.find((row) => row.status === 'PENDING')?._count._all ?? 0,
+          failed: rows.find((row) => row.status === 'FAILED')?._count._all ?? 0,
+        };
+      }, probeOptions)),
       mqttConnected: () => mqtt.connected,
       redisReady: () => rateLimit.redisReady,
     });
