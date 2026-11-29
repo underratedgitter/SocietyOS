@@ -108,6 +108,19 @@ describe('loadEnv notification provider validation', () => {
     },
   );
 
+  it('accepts a production mqtts URL with separate credentials and verification enabled', () => {
+    useProduction();
+    process.env.MQTT_URL = 'mqtts://broker.example.com:8883';
+    process.env.MQTT_USERNAME = 'societyos-api';
+    process.env.MQTT_PASSWORD = 'broker-fixture-credential';
+
+    expect(loadEnv()).toMatchObject({
+      mqttUrl: 'mqtts://broker.example.com:8883',
+      mqttUsername: 'societyos-api',
+      mqttTlsRejectUnauthorized: true,
+    });
+  });
+
   it('defaults both providers to mock when unset', () => {
     const env = loadEnv();
     expect(env.smsProvider).toBe('mock');

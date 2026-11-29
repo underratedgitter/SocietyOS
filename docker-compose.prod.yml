@@ -75,7 +75,7 @@ services:
   mosquitto:
     image: eclipse-mosquitto:2.1.2-alpine
     restart: unless-stopped
-    secrets: [mqtt_health_options]
+    secrets: [mqtt_health_options, mqtt_tls_cert, mqtt_tls_key]
     security_opt: ["no-new-privileges:true"]
     logging: *default-logging
     deploy:
@@ -193,6 +193,10 @@ secrets:
     file: ./infrastructure/docker/secrets/postgres_password
   mqtt_health_options:
     file: ./infrastructure/docker/secrets/mqtt_health_options
+  mqtt_tls_cert:
+    file: ${MQTT_TLS_CERT_FILE:-./infrastructure/docker/secrets/mqtt_tls_cert}
+  mqtt_tls_key:
+    file: ${MQTT_TLS_KEY_FILE:-./infrastructure/docker/secrets/mqtt_tls_key}
   redis_password:
     # Generate with: openssl rand -hex 24 > infrastructure/docker/redis/password
     file: ./infrastructure/docker/redis/password

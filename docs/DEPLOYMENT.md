@@ -28,8 +28,10 @@ Internet / society LAN
    postgres:5432   redis:6379   mosquitto:1883
 ```
 
-Only Nginx publishes a host port (`80` by default). PostgreSQL, Redis and
-Mosquitto are reachable only on the compose network. Nginx restores the client
+By default, only Nginx publishes a host port (`80`). PostgreSQL, Redis and
+Mosquitto are reachable only on the Compose network. Remote controllers can
+connect to Mosquitto through the [opt-in MQTT TLS listener](#remote-controllers).
+Nginx restores the client
 address from the TLS terminator's `X-Forwarded-For` (see
 [Client IPs](#client-ips-behind-the-terminator)) and forwards a single
 resolved address; the API trusts that one hop (`trust proxy = 1`) so client
@@ -58,6 +60,8 @@ each file read-only under `/run/secrets` in the service that needs it.
 | `infrastructure/docker/secrets/api_config` | API `KEY=value` settings from the table below, in dotenv syntax | `600`, UID/GID `10001:10001` for the API user |
 | `infrastructure/docker/secrets/postgres_password` | PostgreSQL role password on one line | `600` |
 | `infrastructure/docker/secrets/mqtt_health_options` | Two lines, `-u societyos-api` and `-P <API MQTT password>` | `600` |
+| `infrastructure/docker/secrets/mqtt_tls_cert` | Broker server certificate and intermediate chain in PEM, leaf first | `644` |
+| `infrastructure/docker/secrets/mqtt_tls_key` | Broker's PEM server private key | `600`, UID/GID `1883:1883` for Mosquitto |
 | `infrastructure/docker/redis/password` | Redis password on one line | `600` |
 
 File-backed Compose secrets retain the source file's ownership and mode. After
@@ -65,6 +69,12 @@ writing the files, set the API owner with
 `sudo chown 10001:10001 infrastructure/docker/secrets/api_config`. Keep the
 directories private and all secret files in the secret manager. Use fresh,
 high-entropy values for a new deployment.
+
+Install both MQTT TLS files before starting or upgrading the broker. Use a
+certificate whose subject alternative name matches the broker DNS name clients
+use. On a rootful Linux host, run
+`sudo chown 1883:1883 infrastructure/docker/secrets/mqtt_tls_key` and
+`sudo chmod 600 infrastructure/docker/secrets/mqtt_tls_key`.
 
 ```bash
 openssl rand -hex 32   # JWT_ACCESS_SECRET
@@ -155,6 +165,8 @@ Configure these outside the secret files.
 | `NODE_EXTRA_CA_CERTS` | API container environment via a Compose override | For a private MQTT CA, mount the PEM bundle and set this to its container path so Node can load it at startup |
 | `API_INTERNAL_URL` | web image build arg (compose sets `http://api:4000`) | Target of the Next.js `/api/v1` rewrite. Baked in at build time; changing it at runtime has no effect |
 | `NGINX_HTTP_BIND` | shell or `./.env` when running compose | Host bind for Nginx, default `127.0.0.1:80`. Use a firewalled private bind for an external TLS terminator |
+| `MQTT_TLS_CERT_FILE` / `MQTT_TLS_KEY_FILE` | Compose shell environment | Override the host paths for the broker's PEM certificate chain and server key |
+| `MQTT_TLS_BIND` | Compose shell environment | Host IP and port when using `docker-compose.mqtt-tls.yml`. Defaults to `127.0.0.1:8883` |
 
 ## 2. Generate broker credentials
 
@@ -174,12 +186,22 @@ and gives devices access only to their own command, acknowledgement, event,
 health and telemetry topics.
 
 On a fresh install, this creates only the API identity so it can start before
-any society or device exists. The bootstrap script refuses to overwrite
-existing password or ACL files. After provisioning each controller, add its
-own username with `mosquitto_passwd` (without `-c`) and add the ACL below,
-using that controller's society and device UUIDs. Preserve permissions and
-reload the broker after updating both files. Keep the MQTT password separate
-from the controller's HTTP token.
+any society or device exists. When the IDs are already known, bootstrap can also
+create one device by passing `SOCIETY_ID`, `DEVICE_ID` and
+`MQTT_DEVICE_PASSWORD`. To add controllers to an existing broker, repeat the
+following for each controller with its own generated password.
+
+```bash
+MQTT_ADD_DEVICE=1 SOCIETY_ID='<society UUID>' DEVICE_ID='<device UUID>' \
+  MQTT_DEVICE_PASSWORD="$device_password" \
+  sh infrastructure/scripts/generate-mqtt-credentials.sh
+```
+
+Set `device_password` from your secret manager before running the command.
+The default username is `device-<device UUID>`. Set `DEVICE_USERNAME` to
+provide a custom username. The script rejects duplicate usernames and preserves
+the existing identities. Keep the MQTT password separate from the controller's
+HTTP token.
 
 ```text
 user device-<device UUID>
@@ -190,13 +212,49 @@ topic write society/<society UUID>/device/<device UUID>/health
 topic write society/<society UUID>/device/<device UUID>/telemetry
 ```
 
-When your IDs are already known, the initial bootstrap can create one device
-entry by passing `SOCIETY_ID`, `DEVICE_ID` and `MQTT_DEVICE_PASSWORD` together.
+After provisioning devices or renewing the certificate, recreate Mosquitto
+with the same Compose files and bind settings used to start it. Run
+`docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate mosquitto`
+for the base stack. Recreation picks up new bind-mounted files and briefly
+disconnects clients.
 
-The bundled broker listens on plaintext `1883` inside the private network only.
-If controllers connect over an untrusted network, either terminate MQTT TLS at
-a broker/load balancer in front of it or add an `8883` listener with
-certificates to `mosquitto.prod.conf`.
+### Remote controllers
+
+The API and broker health check use authenticated MQTT on `1883` over the
+private Compose bridge. This keeps the in-stack connection independent of TLS
+hostname and CA configuration. Remote controllers use MQTT over TLS 1.2 or
+newer on `8883`. Both listeners require credentials.
+
+To publish the TLS port, include the MQTT override and bind to the host IP
+reachable from the device network. Restrict ingress to controller networks.
+For example, with `192.0.2.10` replaced by the deployment's host IP:
+
+```bash
+MQTT_TLS_BIND=192.0.2.10:8883 docker compose -f docker-compose.prod.yml \
+  -f docker-compose.mqtt-tls.yml up -d --no-deps --force-recreate mosquitto
+```
+
+Configure each controller with `mqtts://<broker DNS name>:8883`, its own
+username and password, and the issuing CA bundle if the broker uses a private
+CA. The TLS override defaults to a loopback bind. If the API also connects via
+TLS, use an `mqtts://` URL that matches the certificate and mount the issuing CA
+bundle read-only in the API container. Set `NODE_EXTRA_CA_CERTS` to that
+container path before Node starts. Production requires certificate verification.
+
+### Local TLS testing
+
+Run `sh infrastructure/scripts/generate-mqtt-dev-certificates.sh` to generate a
+seven-day CA and server certificate under
+`infrastructure/docker/mosquitto/tls-dev/`. The server certificate covers
+`localhost`, `mosquitto`, and the IPv4 and IPv6 loopback addresses. Point
+`MQTT_TLS_CERT_FILE` and `MQTT_TLS_KEY_FILE` at `server.crt` and `server.key`,
+respectively, and use the MQTT override with its loopback bind. On rootful
+Linux, give UID/GID `1883:1883` ownership of the server key.
+
+Set the device simulator's `MQTT_URL=mqtts://localhost:8883`, its own
+`MQTT_USERNAME` and `MQTT_PASSWORD`, and `MQTT_CA_FILE` to the generated
+`ca.crt`. Run `sh infrastructure/tests/mqtt-tls.sh` for configuration checks
+and an isolated live broker test when Docker is running.
 
 ## 3. Build and start
 

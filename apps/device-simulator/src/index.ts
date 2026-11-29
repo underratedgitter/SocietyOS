@@ -63,6 +63,7 @@ const env = {
   mqttUrl: process.env.MQTT_URL?.trim() || '',
   mqttUsername: process.env.MQTT_USERNAME?.trim() || undefined,
   mqttPassword: process.env.MQTT_PASSWORD || undefined,
+  mqttCaFile: process.env.MQTT_CA_FILE?.trim() || undefined,
   deviceToken: process.env.DEVICE_TOKEN?.trim() || 'sos_dev_demo_simulator_token_a_change_me_2026',
   commandSecret: process.env.COMMAND_SECRET?.trim() || 'demo-command-secret-a-change-me-2026',
   credentialHmacKey: process.env.CREDENTIAL_HMAC_KEY?.trim() || 'dev-only-credential-hmac-key-change-me-32-bytes',
@@ -300,10 +301,15 @@ function connectMqtt(): void {
     log('MQTT_URL is not set; gate commands cannot be received (HTTP verification still works)');
     return;
   }
+  if (env.mqttCaFile && new URL(env.mqttUrl).protocol !== 'mqtts:') {
+    throw new Error('MQTT_CA_FILE requires an mqtts:// MQTT_URL');
+  }
   mqttClient = mqtt.connect(env.mqttUrl, {
     clientId: `societyos-sim-${env.deviceToken.slice(-8)}-${crypto.randomBytes(3).toString('hex')}`,
     username: env.mqttUsername,
     password: env.mqttPassword,
+    ca: env.mqttCaFile ? fs.readFileSync(env.mqttCaFile) : undefined,
+    rejectUnauthorized: true,
     protocolVersion: 5,
     clean: true,
     reconnectPeriod: 3000,

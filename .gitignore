@@ -17,6 +17,8 @@ blob-report/
 infrastructure/docker/mosquitto/passwd
 infrastructure/docker/mosquitto/acl
 infrastructure/docker/mosquitto/.mqtt-credentials/
+infrastructure/docker/mosquitto/.mqtt-credentials.*/
+infrastructure/docker/mosquitto/tls-dev/
 infrastructure/docker/redis/password
 infrastructure/docker/secrets/
 backups/
