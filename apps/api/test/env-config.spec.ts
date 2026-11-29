@@ -17,6 +17,12 @@ const MANAGED_KEYS = [
   'WHATSAPP_PHONE_NUMBER_ID',
   'REDIS_URL',
   'RATE_LIMIT_ENABLED',
+  'DATABASE_URL',
+  'POSTGRES_PASSWORD',
+  'APP_BASE_URL',
+  'CORS_ORIGINS',
+  'MQTT_PASSWORD',
+  'STRIPE_SECRET_KEY',
 ] as const;
 
 describe('loadEnv notification provider validation', () => {
@@ -45,7 +51,31 @@ describe('loadEnv notification provider validation', () => {
     process.env.JWT_ACCESS_SECRET = 'prod-access-secret-0123456789abcdef0123456789';
     process.env.CREDENTIAL_HMAC_KEY = 'prod-credential-key-0123456789abcdef0123456789';
     process.env.REDIS_URL = 'redis://:secret@redis:6379';
+    process.env.DATABASE_URL = 'postgresql://u:fixture-db-password@postgres:5432/db';
   }
+
+  it.each([
+    ['JWT_ACCESS_SECRET', 'replace-with-at-least-32-random-characters'],
+    ['CREDENTIAL_HMAC_KEY', 'replace-with-at-least-32-random-characters'],
+    ['POSTGRES_PASSWORD', 'replace-with-a-long-random-password'],
+    ['DATABASE_URL', 'postgresql://societyos:societyos@postgres:5432/societyos'],
+    ['REDIS_URL', 'redis://:replace-with-a-redis-password@redis:6379'],
+    ['MQTT_PASSWORD', 'replace-with-a-broker-password'],
+    ['STRIPE_SECRET_KEY', 'replace-with-a-provider-key'],
+  ])('rejects an unchanged example or development credential for %s', (key, value) => {
+    useProduction();
+    process.env[key] = value;
+    expect(() => loadEnv()).toThrow(key);
+  });
+
+  it.each(['WEB_URL', 'APP_BASE_URL', 'CORS_ORIGINS'])(
+    'requires HTTPS for production origins in %s',
+    (key) => {
+      useProduction();
+      process.env[key] = 'http://localhost:3000';
+      expect(() => loadEnv()).toThrow(key);
+    },
+  );
 
   it('defaults both providers to mock when unset', () => {
     const env = loadEnv();
@@ -103,7 +133,7 @@ describe('loadEnv notification provider validation', () => {
 });
 
 describe('loadEnv Redis requirement for rate limiting', () => {
-  const keys = ['NODE_ENV', 'WEB_URL', 'JWT_ACCESS_SECRET', 'CREDENTIAL_HMAC_KEY', 'REDIS_URL', 'RATE_LIMIT_ENABLED', 'PAYMENTS_MOCK_MODE', 'COOKIE_SECURE'];
+  const keys = ['NODE_ENV', 'WEB_URL', 'JWT_ACCESS_SECRET', 'CREDENTIAL_HMAC_KEY', 'REDIS_URL', 'RATE_LIMIT_ENABLED', 'PAYMENTS_MOCK_MODE', 'COOKIE_SECURE', 'DATABASE_URL', 'APP_BASE_URL'];
   const original = new Map<string, string | undefined>();
 
   beforeEach(() => {
@@ -111,7 +141,7 @@ describe('loadEnv Redis requirement for rate limiting', () => {
       original.set(key, process.env[key]);
       delete process.env[key];
     }
-    process.env.DATABASE_URL = process.env.DATABASE_URL || 'postgresql://u:p@localhost:5432/db';
+    process.env.DATABASE_URL = 'postgresql://u:fixture-db-password@postgres:5432/db';
     process.env.NODE_ENV = 'production';
     process.env.WEB_URL = 'https://society.example.com';
     process.env.JWT_ACCESS_SECRET = 'prod-access-secret-0123456789abcdef0123456789';

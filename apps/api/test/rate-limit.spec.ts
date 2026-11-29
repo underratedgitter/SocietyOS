@@ -100,6 +100,8 @@ describe('RateLimitService without a usable Redis', () => {
     'CREDENTIAL_HMAC_KEY',
     'REDIS_URL',
     'RATE_LIMIT_ENABLED',
+    'DATABASE_URL',
+    'APP_BASE_URL',
   ] as const;
   const saved = new Map<string, string | undefined>();
   let service: RateLimitService | undefined;
@@ -125,6 +127,8 @@ describe('RateLimitService without a usable Redis', () => {
   function useProduction(redisUrl: string): void {
     process.env.NODE_ENV = 'production';
     process.env.WEB_URL = 'https://society.example.com';
+    process.env.APP_BASE_URL = process.env.WEB_URL;
+    process.env.DATABASE_URL = 'postgresql://u:fixture-db-password@postgres:5432/db';
     process.env.JWT_ACCESS_SECRET = 'prod-access-secret-0123456789abcdef0123456789';
     process.env.CREDENTIAL_HMAC_KEY = 'prod-credential-key-0123456789abcdef0123456789';
     process.env.REDIS_URL = redisUrl;

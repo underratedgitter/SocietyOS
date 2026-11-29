@@ -101,7 +101,27 @@ function requireInProduction(isProduction: boolean, reason: string, names: strin
   if (missing.length > 0) fail(`${missing.join(', ')} required in production when ${reason}`);
 }
 
-function httpUrl(name: string, fallback: string): string {
+function rejectPlaceholder(name: string, value?: string): void {
+  if (value && /^(?:replace-with-|dev-only-|ci-only-|change-me(?:$|[-_]))/i.test(value)) {
+    fail(`${name} still contains an example or development credential`);
+  }
+}
+
+function validateConnectionPassword(name: string, value?: string): void {
+  if (!value) return;
+  let password: string;
+  try {
+    password = decodeURIComponent(new URL(value).password);
+  } catch {
+    return fail(`${name} must be a valid connection URL`);
+  }
+  rejectPlaceholder(name, password);
+  if (name === 'DATABASE_URL' && password === 'societyos') {
+    fail('DATABASE_URL still contains the development password');
+  }
+}
+
+function httpUrl(name: string, fallback: string, isProduction = false): string {
   const value = str(name, fallback);
   let parsed: URL;
   try {
@@ -110,6 +130,7 @@ function httpUrl(name: string, fallback: string): string {
     return fail(`${name} must be an absolute URL`);
   }
   if (!['http:', 'https:'].includes(parsed.protocol)) fail(`${name} must use http or https`);
+  if (isProduction && parsed.protocol !== 'https:') fail(`${name} must use HTTPS in production`);
   return value.replace(/\/$/, '');
 }
 
@@ -121,10 +142,27 @@ export function loadEnv(): AppEnv {
     fail('NODE_ENV must be development, test or production');
   }
   const isProduction = nodeEnv === 'production';
-  const webUrl = httpUrl('WEB_URL', 'http://localhost:3000');
-  const isLocal = webUrl.includes('localhost') || webUrl.includes('127.0.0.1');
-  if (isProduction && !webUrl.startsWith('https://') && !isLocal) {
-    fail('WEB_URL must use HTTPS in production');
+  const webUrl = httpUrl('WEB_URL', 'http://localhost:3000', isProduction);
+  const appBaseUrl = httpUrl('APP_BASE_URL', webUrl, isProduction);
+  const databaseUrl = str('DATABASE_URL');
+  const redisUrl = process.env.REDIS_URL?.trim() || undefined;
+  const mqttUrl = process.env.MQTT_URL?.trim() || undefined;
+
+  if (isProduction) {
+    for (const name of [
+      'POSTGRES_PASSWORD', 'JWT_ACCESS_SECRET', 'CREDENTIAL_HMAC_KEY', 'DEVICE_SECRET_ENC_KEY',
+      'MQTT_PASSWORD', 'NOTIFICATION_WEBHOOK_SECRET', 'TWILIO_AUTH_TOKEN', 'MSG91_AUTH_KEY',
+      'WHATSAPP_API_TOKEN', 'EXPO_ACCESS_TOKEN', 'WEB_PUSH_PRIVATE_KEY', 'RAZORPAY_KEY_SECRET',
+      'RAZORPAY_WEBHOOK_SECRET', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET',
+    ]) {
+      rejectPlaceholder(name, process.env[name]?.trim());
+    }
+    if (process.env.POSTGRES_PASSWORD?.trim() === 'societyos') {
+      fail('POSTGRES_PASSWORD still contains the development password');
+    }
+    validateConnectionPassword('DATABASE_URL', databaseUrl);
+    validateConnectionPassword('REDIS_URL', redisUrl);
+    validateConnectionPassword('MQTT_URL', mqttUrl);
   }
 
   const jwtAccessSecret = secret(
@@ -202,12 +240,20 @@ export function loadEnv(): AppEnv {
   for (const origin of (process.env.CORS_ORIGINS || '').split(',')) {
     const trimmed = origin.trim();
     if (trimmed) {
+      let origin: URL;
       try {
-        new URL(trimmed);
+        origin = new URL(trimmed);
       } catch {
         fail('CORS_ORIGINS contains an invalid URL');
       }
-      corsOrigins.add(trimmed.replace(/\/$/, ''));
+      if (
+        !['http:', 'https:'].includes(origin.protocol) ||
+        origin.origin !== trimmed.replace(/\/$/, '') ||
+        (isProduction && origin.protocol !== 'https:')
+      ) {
+        fail('CORS_ORIGINS must contain only origins (HTTPS in production)');
+      }
+      corsOrigins.add(origin.origin);
     }
   }
 
@@ -215,9 +261,9 @@ export function loadEnv(): AppEnv {
     nodeEnv,
     isProduction,
     port: int('API_PORT', 4000),
-    databaseUrl: str('DATABASE_URL'),
-    redisUrl: process.env.REDIS_URL?.trim() || undefined,
-    mqttUrl: process.env.MQTT_URL?.trim() || undefined,
+    databaseUrl,
+    redisUrl,
+    mqttUrl,
     mqttUsername: process.env.MQTT_USERNAME?.trim() || undefined,
     mqttPassword: process.env.MQTT_PASSWORD || undefined,
     credentialHmacKey,
@@ -227,7 +273,7 @@ export function loadEnv(): AppEnv {
     jwtIssuer: process.env.JWT_ISSUER?.trim() || 'societyos-api',
     jwtAudience: process.env.JWT_AUDIENCE?.trim() || 'societyos-clients',
     webUrl,
-    appBaseUrl: httpUrl('APP_BASE_URL', webUrl),
+    appBaseUrl,
     corsOrigins: [...corsOrigins],
     cookieSecure,
     swaggerEnabled: bool('ENABLE_SWAGGER', !isProduction),
