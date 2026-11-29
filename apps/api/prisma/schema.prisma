@@ -180,6 +180,7 @@ model User {
   biometricIdentities BiometricIdentity[]
   pushTokens     PushDeviceToken[]
   pollVotes PollVote[]
+  oidcIdentities OidcIdentity[]
 }
 
 model Session {
@@ -875,4 +876,18 @@ model SocietyExpense {
 
   @@index([societyId, expenseDate, id])
   @@map("society_expenses")
+}
+
+model OidcIdentity {
+  id        String   @id @default(uuid()) @db.Uuid
+  issuer    String
+  subject   String
+  email     String
+  userId    String   @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([issuer, subject])
+  @@index([userId])
 }

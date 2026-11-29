@@ -11,17 +11,19 @@ export type MfaChallenge = {
 } & ({ mode: 'verify' } | { mode: 'enroll'; manualKey: string; otpauthUri: string });
 
 export function MfaStep({
-  challenge, onComplete, onCancel,
+  challenge, onComplete, onCancel, allowRecoveryCode = true,
 }: {
   challenge: MfaChallenge;
   onComplete: () => Promise<void>;
   onCancel: () => void;
+  allowRecoveryCode?: boolean;
 }) {
   const [code, setCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[]>();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const enrolling = challenge.mode === 'enroll';
+  const appCodeOnly = enrolling || !allowRecoveryCode;
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -74,7 +76,9 @@ export function MfaStep({
           </div>
         </>
       ) : (
-        <p>Enter a code from your authenticator app or one of your recovery codes.</p>
+        <p>{allowRecoveryCode
+          ? 'Enter a code from your authenticator app or one of your recovery codes.'
+          : 'Enter a code from your authenticator app.'}</p>
       )}
       {error ? <Notice danger>{error}</Notice> : null}
       <div className="field">
@@ -85,9 +89,9 @@ export function MfaStep({
           autoComplete="one-time-code"
           autoCapitalize="none"
           spellCheck={false}
-          inputMode={enrolling ? 'numeric' : 'text'}
-          maxLength={enrolling ? 6 : 22}
-          pattern={enrolling ? '[0-9]{6}' : '(?:[0-9]{6}|[A-Za-z0-9_\\-]{22})'}
+          inputMode={appCodeOnly ? 'numeric' : 'text'}
+          maxLength={appCodeOnly ? 6 : 22}
+          pattern={appCodeOnly ? '[0-9]{6}' : '(?:[0-9]{6}|[A-Za-z0-9_\\-]{22})'}
           value={code}
           onChange={(event) => setCode(event.target.value)}
           required

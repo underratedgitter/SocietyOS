@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { MembershipRole, Prisma } from '@prisma/client';
+import { MembershipRole, Prisma, User } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import * as jwt from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
@@ -10,6 +10,7 @@ import {
 } from '../common/crypto.util';
 import { getEnv } from '../config';
 import { MfaChallengeClaims, MfaChallengeResponse, mfaPasswordBinding, signMfaChallenge } from './mfa-challenge';
+import type { OidcIdentityClaims } from './oidc-provider';
 import { requiresMfa, verifiedEnrollment } from './mfa-policy';
 import { generateTotpSecret, matchTotpStep } from './totp';
 
@@ -58,13 +59,45 @@ export class AuthService {
     if (!user || !passwordMatches) {
       throw AppException.unauthorized('INVALID_CREDENTIALS', 'Invalid email or password');
     }
-    const memberships = await this.activeMemberships(user.id, user.isPlatformAdmin);
+    return this.completePrimarySignIn(user, userAgent);
+  }
+
+  async loginWithOidc(identity: OidcIdentityClaims, userAgent?: string) {
+    return this.prisma.$transaction(async (tx) => {
+      const link = await tx.oidcIdentity.findUnique({
+        where: { issuer_subject: { issuer: identity.issuer, subject: identity.subject } },
+        select: { id: true, user: true },
+      });
+      if (!link || !await this.lockOidcIdentity(tx, link.id, link.user.id)) {
+        throw AppException.unauthorized(
+          'OIDC_IDENTITY_NOT_LINKED', 'This sign-in is not linked. Ask your society admin for help.',
+        );
+      }
+      const result = await this.completePrimarySignIn(link.user, userAgent, tx, link.id);
+      await this.auditOidc(
+        tx, link.user.id, link.id, 'mfaRequired' in result ? 'OIDC_MFA_REQUIRED' : 'OIDC_SIGN_IN_SUCCEEDED',
+      );
+      return result;
+    });
+  }
+
+  private async completePrimarySignIn(
+    user: User,
+    userAgent?: string,
+    db: Prisma.TransactionClient | PrismaService = this.prisma,
+    oidcIdentityId?: string,
+  ): Promise<MfaChallengeResponse | (TokenPair & { user: SafeUser })> {
+    const memberships = await this.activeMemberships(user.id, user.isPlatformAdmin, db);
     if (requiresMfa(user, memberships)) {
       const claims = {
         userId: user.id, revision: user.mfaRevision, passwordBinding: mfaPasswordBinding(user.passwordHash),
+        oidcIdentityId,
       };
       if (user.mfaEnrollmentId) {
         return { mfaRequired: true, mode: 'verify', challenge: signMfaChallenge(claims) };
+      }
+      if (oidcIdentityId) {
+        throw AppException.forbidden('OIDC_MFA_ENROLLMENT_REQUIRED', 'Sign in with your password to set up your authenticator.');
       }
       const manualKey = generateTotpSecret();
       const pendingSecret = encryptSecret(manualKey, `mfa-pending:${user.id}`);
@@ -77,7 +110,7 @@ export class AuthService {
         otpauthUri: `otpauth://totp/${label}?secret=${manualKey}&issuer=SocietyOS&algorithm=SHA1&digits=6&period=30`,
       };
     }
-    const tokens = await this.issueTokens(user, userAgent);
+    const tokens = await this.issueTokens(user, userAgent, db);
     return { ...tokens, user: this.toSafeUser(user) };
   }
 
@@ -88,6 +121,9 @@ export class AuthService {
       await this.prisma.auditLog.create({
         data: { actorUserId: user.id, action: 'MFA_VERIFY_FAILED', entityType: 'User', entityId: user.id },
       });
+      if (claims.oidcIdentityId) {
+        await this.auditOidc(this.prisma, user.id, claims.oidcIdentityId, 'OIDC_SIGN_IN_FAILED');
+      }
       throw challengeInvalid
         ? AppException.unauthorized('INVALID_MFA_CHALLENGE', 'Sign in again to get a new verification challenge')
         : AppException.unauthorized('INVALID_MFA_CODE', 'Invalid or already used verification code');
@@ -100,7 +136,7 @@ export class AuthService {
     ) {
       return fail(true);
     }
-    const memberships = await this.activeMemberships(user.id, user.isPlatformAdmin);
+    const memberships = await this.activeMemberships(user.id, user.isPlatformAdmin, this.prisma);
     if (!requiresMfa(user, memberships)) return fail(true);
 
     const ciphertext = claims.pendingSecret ?? user.mfaSecret;
@@ -109,7 +145,8 @@ export class AuthService {
       ? decryptSecret(ciphertext, `mfa-${enrolling ? 'pending' : 'enrolled'}:${user.id}`)
       : null;
     const step = secret ? matchTotpStep(secret, code, Date.now(), user.mfaLastStep) : null;
-    const recoveryHash = !enrolling && /^[A-Za-z0-9_-]{22}$/.test(code) ? sha256(code) : null;
+    const allowRecovery = !enrolling && !claims.oidcIdentityId;
+    const recoveryHash = allowRecovery && /^[A-Za-z0-9_-]{22}$/.test(code) ? sha256(code) : null;
     const remainingHashes = recoveryHash
       ? user.mfaRecoveryHashes.filter((hash) => !constantTimeEqual(hash, recoveryHash))
       : user.mfaRecoveryHashes;
@@ -119,6 +156,7 @@ export class AuthService {
     const recoveryCodes = enrolling ? Array.from({ length: 10 }, () => randomToken(16)) : undefined;
     const enrollmentId = user.mfaEnrollmentId ?? randomUUID();
     const tokens = await this.prisma.$transaction(async (tx) => {
+      if (claims.oidcIdentityId && !await this.lockOidcIdentity(tx, claims.oidcIdentityId, user.id)) return null;
       const updated = await tx.user.updateMany({
         where: { id: user.id, mfaRevision: claims.revision, passwordHash: user.passwordHash },
         data: {
@@ -141,6 +179,9 @@ export class AuthService {
             entityId: user.id,
           },
         });
+      }
+      if (claims.oidcIdentityId) {
+        await this.auditOidc(tx, user.id, claims.oidcIdentityId, 'OIDC_SIGN_IN_SUCCEEDED');
       }
       return this.issueTokens(user, userAgent, tx, enrollmentId);
     });
@@ -339,9 +380,34 @@ export class AuthService {
     return created;
   }
 
-  private async activeMemberships(userId: string, isPlatformAdmin: boolean): Promise<{ role: MembershipRole }[]> {
+  private async lockOidcIdentity(tx: Prisma.TransactionClient, id: string, userId: string): Promise<boolean> {
+    const issuer = getEnv().oidc?.issuer;
+    if (!issuer) return false;
+    const identities = await tx.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "OidcIdentity"
+      WHERE "id" = ${id}::uuid AND "userId" = ${userId}::uuid AND "issuer" = ${issuer}
+      FOR SHARE`;
+    return identities.length === 1;
+  }
+
+  private async auditOidc(
+    db: Prisma.TransactionClient | PrismaService,
+    userId: string,
+    identityId: string,
+    action: string,
+  ): Promise<void> {
+    await db.auditLog.create({
+      data: { actorUserId: userId, entityType: 'OidcIdentity', entityId: identityId, action },
+    });
+  }
+
+  private async activeMemberships(
+    userId: string,
+    isPlatformAdmin: boolean,
+    db: Prisma.TransactionClient | PrismaService,
+  ): Promise<{ role: MembershipRole }[]> {
     if (isPlatformAdmin) return [];
-    const active = await this.prisma.societyMembership.findMany({
+    const active = await db.societyMembership.findMany({
       where: { userId, status: 'ACTIVE' },
       select: { role: true },
     });
