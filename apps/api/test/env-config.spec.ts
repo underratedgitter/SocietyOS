@@ -22,6 +22,7 @@ const MANAGED_KEYS = [
   'APP_BASE_URL',
   'CORS_ORIGINS',
   'MQTT_PASSWORD',
+  'MQTT_TLS_REJECT_UNAUTHORIZED',
   'STRIPE_SECRET_KEY',
 ] as const;
 
@@ -73,6 +74,15 @@ describe('loadEnv notification provider validation', () => {
     (key) => {
       useProduction();
       process.env[key] = 'http://localhost:3000';
+      expect(() => loadEnv()).toThrow(key);
+    },
+  );
+
+  it.each(['RATE_LIMIT_ENABLED', 'MQTT_TLS_REJECT_UNAUTHORIZED'])(
+    'prevents disabling %s in production',
+    (key) => {
+      useProduction();
+      process.env[key] = 'false';
       expect(() => loadEnv()).toThrow(key);
     },
   );

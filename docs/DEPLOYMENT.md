@@ -108,7 +108,7 @@ unreadable.
 | `REDIS_URL` | yes (prod stack) | `redis://:<password>@redis:6379`; password must match `infrastructure/docker/redis/password`. Missing or invalid configuration blocks startup with production rate limiting enabled |
 | `MQTT_URL` | no | Broker URL, e.g. `mqtt://mosquitto:1883`; devices degrade without it |
 | `MQTT_USERNAME` / `MQTT_PASSWORD` | with MQTT | Broker identity for the API |
-| `MQTT_TLS_REJECT_UNAUTHORIZED` | no | Set `false` only for a self-signed broker certificate |
+| `MQTT_TLS_REJECT_UNAUTHORIZED` | no | Defaults to `true`. Production requires certificate verification. For a private CA, provide its PEM bundle with `NODE_EXTRA_CA_CERTS`. |
 | `COOKIE_SECURE` | no | Defaults to `true` in production; keep it true |
 | `ENABLE_SWAGGER` | no | Defaults to `false` in production |
 | `RATE_LIMIT_ENABLED` | no | Defaults to `true` |

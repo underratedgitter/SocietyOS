@@ -11,6 +11,7 @@ export interface AppEnv {
   mqttUrl?: string;
   mqttUsername?: string;
   mqttPassword?: string;
+  mqttTlsRejectUnauthorized: boolean;
   credentialHmacKey: string;
   credentialHmacKeyId: string;
   deviceSecretKey: Buffer;
@@ -205,11 +206,14 @@ export function loadEnv(): AppEnv {
   if (isProduction && paymentsMockMode) fail('PAYMENTS_MOCK_MODE must not be enabled in production');
 
   const rateLimitEnabled = bool('RATE_LIMIT_ENABLED', true);
+  if (isProduction && !rateLimitEnabled) fail('RATE_LIMIT_ENABLED must not be disabled in production');
   if (rateLimitEnabled) {
     // Per-process fallback counters are not shared across replicas.
     requireInProduction(isProduction, 'rate limiting is enabled', ['REDIS_URL']);
-  } else if (isProduction) {
-    logger.warn('RATE_LIMIT_ENABLED=false: login, OTP and public endpoints are unthrottled.');
+  }
+  const mqttTlsRejectUnauthorized = bool('MQTT_TLS_REJECT_UNAUTHORIZED', true);
+  if (isProduction && !mqttTlsRejectUnauthorized) {
+    fail('MQTT_TLS_REJECT_UNAUTHORIZED must not be disabled in production');
   }
 
   const smsProvider = oneOf('SMS_PROVIDER', ['twilio', 'msg91', 'mock'] as const, 'mock');
@@ -266,6 +270,7 @@ export function loadEnv(): AppEnv {
     mqttUrl,
     mqttUsername: process.env.MQTT_USERNAME?.trim() || undefined,
     mqttPassword: process.env.MQTT_PASSWORD || undefined,
+    mqttTlsRejectUnauthorized,
     credentialHmacKey,
     credentialHmacKeyId: process.env.CREDENTIAL_HMAC_KEY_ID?.trim() || 'v1',
     deviceSecretKey,
