@@ -28,8 +28,9 @@ never paste their values into an incident channel.
      [PostgreSQL unavailable](#postgresql-unavailable).
    - `redis: degraded` → authentication limits fail closed. Gate verification
      continues with per-process limits.
-   - `mqtt: degraded` → guard and kiosk verification still work, but device
-     verification returns `CONTROLLER_UNAVAILABLE` and no gate opens.
+   - `mqtt: degraded` → guard and kiosk verification still work. Cloud device
+     verification returns `CONTROLLER_UNAVAILABLE`. Offline-enabled edge
+     readers apply local policy when their next snapshot reports MQTT down.
 4. Correlate a failing request by `x-request-id` from the browser response with
    the API log line and the `requestId` in the error envelope.
 5. Record the timeline in the incident ticket. Do not restart containers before
@@ -118,6 +119,14 @@ per-device HMAC signature and are validated against the command row.
 The API reconnects every 3 seconds. Mosquitto refuses connections when the
 password file or ACL is missing, unreadable or out of sync with
 `MQTT_USERNAME`/`MQTT_PASSWORD`.
+
+If HTTPS stays up, check the edge health log for `edgeState: OFFLINE`, and verify
+that the reader follows the configured local policy and replay continues. Check
+for `ONLINE` after broker recovery and pending replay. Inspect Security Alerts for
+`EDGE_LOCAL_AUDIT_ERROR`, `EDGE_LOCAL_OUTPUT_ERROR`, `EDGE_CLOCK_ERROR` and
+`EDGE_OFFLINE_EVENTS_REJECTED`. Check the controller logs and retained journal
+events for details. The API throttles warnings to one per controller and fault
+type per hour. See [Edge offline gate control](EDGE_OFFLINE.md).
 
 ```bash
 sos logs mosquitto | grep -i 'denied\|not authorised\|error'

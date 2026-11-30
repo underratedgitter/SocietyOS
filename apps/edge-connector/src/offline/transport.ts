@@ -2,7 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { createServer, IncomingMessage, ServerResponse } from 'node:http';
 import { HttpClient } from '../http';
 import { Logger } from '../log';
-import { Actuator, OfflineCloud, OfflineController, SnapshotRejected } from './controller';
+import { ActuatorRefused, Actuator, OfflineCloud, OfflineController, SnapshotRejected } from './controller';
 import { isRecord, OfflineConfig, UUID } from './config';
 import { parseSnapshot } from './snapshot';
 
@@ -17,7 +17,11 @@ export function offlineCloud(http: HttpClient, baseUrl: string, config: OfflineC
       }
       if (res.status !== 200) throw new Error(`edge-sync failed with HTTP ${res.status}`);
       try {
-        return parseSnapshot(res.json, config.deviceId);
+        const snapshot = parseSnapshot(res.json, config.deviceId);
+        if (!isRecord(res.json) || (res.json.mqttConnected !== undefined && typeof res.json.mqttConnected !== 'boolean')) {
+          throw new Error('invalid MQTT readiness');
+        }
+        return { ...snapshot, mqttConnected: res.json.mqttConnected ?? true };
       } catch {
         throw new SnapshotRejected('cloud returned an invalid offline snapshot');
       }
@@ -46,12 +50,21 @@ export function offlineCloud(http: HttpClient, baseUrl: string, config: OfflineC
 
 export function loopbackActuator(http: HttpClient, config: OfflineConfig): Actuator {
   return async (id, command) => {
-    const res = await http.request({
-      method: 'POST',
-      url: `http://127.0.0.1:${config.actuatorPort}/actuate`,
-      headers: { authorization: `Bearer ${config.localSecret}` },
-      body: { accessPointId: id, command },
-    });
+    let res;
+    try {
+      res = await http.request({
+        method: 'POST',
+        url: `http://127.0.0.1:${config.actuatorPort}/actuate`,
+        headers: { authorization: `Bearer ${config.localSecret}` },
+        body: { accessPointId: id, command },
+      });
+    } catch (error) {
+      // Only a refused connection proves the actuator never saw the command; a timeout does not.
+      const code = error instanceof Error && isRecord(error.cause) ? error.cause.code : undefined;
+      if (code === 'ECONNREFUSED') throw new ActuatorRefused('actuator connection refused', { cause: error });
+      throw error;
+    }
+    if (res.status < 200 || res.status >= 300) throw new ActuatorRefused(`actuator refused with HTTP ${res.status}`);
     if (res.status !== 204) throw new Error('actuator did not acknowledge');
   };
 }

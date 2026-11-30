@@ -71,6 +71,7 @@ describe('Device lifecycle and controller-outage handling (integration)', () => 
 
   afterAll(async () => {
     if (prisma && deviceId) {
+      await prisma.securityAlert.deleteMany({ where: { societyId, detail: { path: ['deviceId'], equals: deviceId } } });
       await prisma.idempotencyRecord
         .deleteMany({ where: { key: { startsWith: `access-verify:${deviceId}:` } } })
         .catch(() => undefined);
@@ -170,6 +171,38 @@ describe('Device lifecycle and controller-outage handling (integration)', () => 
       .send({ online: true, meta: { note: 'x'.repeat(5_000) } })
       .expect(422);
     expect(oversized.body.code).toBe('PAYLOAD_TOO_LARGE');
+  });
+
+  it('reports MQTT readiness in the authenticated edge snapshot', async () => {
+    const snapshot = await deviceCall('get', '/api/v1/device-api/edge-sync').expect(200);
+    expect(snapshot.body.mqttConnected).toBe(false);
+  });
+
+  it('throttles repeated edge health alerts per controller and fault', async () => {
+    const report = (meta: Record<string, unknown>) => deviceCall('post', '/api/v1/device-api/health')
+      .send({ online: true, meta }).expect(201);
+    const findAlerts = () => prisma.securityAlert.findMany({
+      where: { societyId, detail: { path: ['deviceId'], equals: deviceId } },
+      orderBy: { type: 'asc' },
+    });
+    await report({ localAuditError: 'true', localOutputError: false, clockError: false, rejected: 0 });
+    expect(await findAlerts()).toEqual([]);
+    const faults = { localAuditError: true, localOutputError: true, clockError: true, rejected: 2 };
+    await Promise.all([report(faults), report(faults)]);
+    await report({});
+    await report(faults);
+    // A retained rejected count is telemetry only; rejections alert once, when replay reports them.
+    expect((await findAlerts()).map(({ type }) => type)).toEqual([
+      'EDGE_CLOCK_ERROR', 'EDGE_LOCAL_AUDIT_ERROR', 'EDGE_LOCAL_OUTPUT_ERROR',
+    ]);
+    await prisma.securityAlert.updateMany({
+      where: { societyId, type: 'EDGE_CLOCK_ERROR', detail: { path: ['deviceId'], equals: deviceId } },
+      data: { createdAt: new Date(Date.now() - 61 * 60_000) },
+    });
+    await report(faults);
+    expect((await findAlerts()).map(({ type }) => type)).toEqual([
+      'EDGE_CLOCK_ERROR', 'EDGE_CLOCK_ERROR', 'EDGE_LOCAL_AUDIT_ERROR', 'EDGE_LOCAL_OUTPUT_ERROR',
+    ]);
   });
 
   it('denies a live pass when the controller cannot be reached and does not burn a use', async () => {
@@ -283,6 +316,33 @@ describe('Device lifecycle and controller-outage handling (integration)', () => 
       where: { deviceId, source: 'OFFLINE_EDGE_CONTROLLER' },
     });
     expect(accessEvents.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('alerts directly on rejected sequences and clock errors in an offline replay', async () => {
+    const devicePair = await provisionDevice(admin, societyId, accessPointId);
+    const { id } = devicePair.device;
+    const token = devicePair.credentials.deviceToken;
+    const where = { societyId, detail: { path: ['deviceId'], equals: id } };
+    try {
+      const events = [
+        { sequence: 1, accessPointId: unassignedAccessPointId, timestamp: new Date().toISOString() },
+        { sequence: 2, accessPointId, timestamp: new Date(Date.now() + 120_000).toISOString() },
+        { sequence: 3, accessPointId, timestamp: 'invalid-clock' },
+      ].map((event) => ({ ...event, credentialType: 'PIN', decision: 'DENIED', reasonCode: 'OFFLINE_UNKNOWN_CREDENTIAL' }));
+      for (let i = 0; i < 2; i++) {
+        const replay = await deviceCall('post', '/api/v1/device-api/sync-offline', token).send({ events }).expect(201);
+        expect(replay.body).toMatchObject({ syncedCount: i === 0 ? 2 : 0, rejectedSequences: [1] });
+      }
+      const alerts = await prisma.securityAlert.findMany({ where, orderBy: { type: 'asc' } });
+      expect(alerts.map(({ type }) => type)).toEqual(['EDGE_CLOCK_ERROR', 'EDGE_OFFLINE_EVENTS_REJECTED']);
+    } finally {
+      await prisma.securityAlert.deleteMany({ where });
+      await prisma.accessEvent.deleteMany({ where: { deviceId: id } }).catch(() => undefined);
+      await prisma.deviceEvent.deleteMany({ where: { deviceId: id } }).catch(() => undefined);
+      await prisma.deviceCredential.deleteMany({ where: { deviceId: id } }).catch(() => undefined);
+      await prisma.deviceAccessPoint.deleteMany({ where: { deviceId: id } }).catch(() => undefined);
+      await prisma.device.deleteMany({ where: { id } }).catch(() => undefined);
+    }
   });
 
   it('does not expose device control or health to residents', async () => {

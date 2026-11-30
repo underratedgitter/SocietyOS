@@ -13,11 +13,11 @@ The stack is a pnpm workspace:
 | `apps/device-simulator` | — | Virtual gate controller with HMAC-signed commands, barrier state machine, and offline cache |
 | `packages/shared-types` | — | Shared TypeScript domain types, schemas, and contract interfaces |
 
-PostgreSQL stores tenants and passes, Redis backs rate limiting, and Mosquitto carries signed gate commands over MQTT. The API still runs without Redis (in-memory limiter fallback) and without MQTT (controller verification returns `CONTROLLER_UNAVAILABLE` instead of opening a gate).
+PostgreSQL stores tenants and passes, Redis backs rate limiting, and Mosquitto carries signed gate commands over MQTT. The API still runs without Redis (in-memory limiter fallback) and without MQTT (cloud device verification returns `CONTROLLER_UNAVAILABLE`). Configured edge readers switch to local policy when the snapshot endpoint reports a broker outage. If the API has no `MQTT_URL`, the snapshot always reports the broker as down, so offline-enabled readers stay on local policy permanently and never return to cloud verification. This is intentional, since the cloud cannot actuate gates without MQTT. See [Edge offline gate control](docs/EDGE_OFFLINE.md).
 
 ## Prerequisites
 
-- Node.js 22+
+- Node.js 22 or later for the workspace. The API and web images use Node.js 22, and the edge connector image uses Node.js 26.
 - pnpm 12.15+ (`corepack enable` picks up the pinned `packageManager`)
 - Docker Desktop (or local PostgreSQL, Redis and Mosquitto)
 
