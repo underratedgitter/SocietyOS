@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createLogger } from '../src/log';
 import { parseOfflineConfig } from '../src/offline/config';
+import { Contact } from '../src/offline/hardware/contacts';
 import { createHardwareIo } from '../src/offline/hardware/io';
 import { type Actuator, OfflineController } from '../src/offline/controller';
 import { OfflineJournal } from '../src/offline/journal';
@@ -46,6 +47,29 @@ test('validates local hardware config, defaults entry release off, and retains t
   assert.throws(() => parse([point], { fireInput: { host: relay.host, unitId: 1, address: 0, failSafeOnLoss: 1 } }), /failSafeOnLoss/);
   const mixed = parse([point, { id: exit, direction: 'EXIT' }], { actuatorPort: 9002 });
   assert.equal(mixed.actuatorPort, 9002);
+});
+
+test('a loop stall does not reset the debounce of a still-asserted contact', async (t) => {
+  const server = createServer((socket) => {
+    socket.on('data', (packet: Buffer) => {
+      if (packet.length < 12) return;
+      const reply = Buffer.concat([packet.subarray(0, 8), Buffer.from([1, 1])]);
+      reply.writeUInt16BE(4, 4);
+      socket.end(reply);
+    });
+  });
+  const port = await listen(server, t);
+  let now = 0;
+  const contact = new Contact({ host: '127.0.0.1', port, unitId: 7, address: 1, activeHigh: true, debounceMs: 150 }, () => now, log, 'fire alarm');
+  await contact.poll();
+  assert.equal(contact.active(), false);
+  now = 150;
+  await contact.poll();
+  assert.equal(contact.active(), true);
+  now = 1_700;
+  assert.equal(contact.available(), false, 'a stalled loop leaves the reading stale');
+  await contact.poll();
+  assert.equal(contact.active(), true, 'continuously asserted contact stays active after a stall');
 });
 
 async function listen(server: ReturnType<typeof createServer>, t: TestContext): Promise<number> {

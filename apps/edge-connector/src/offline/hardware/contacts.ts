@@ -25,9 +25,8 @@ export class Contact {
       if (this.failed) this.log.info('hardware input communications restored', { input: this.name });
       this.failed = false;
       const now = this.now();
-      const available = this.available();
-      if (!available) this.stable = undefined;
-      if (!available || this.raw !== active) this.since = now;
+      if (!this.available()) this.stable = undefined;
+      if (this.raw !== active) this.since = now;
       this.sampled = now;
       this.raw = active;
       if (now - this.since >= this.config.debounceMs) this.stable = active;
