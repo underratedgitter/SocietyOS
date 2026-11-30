@@ -18,6 +18,8 @@ cat > "$fixture/compose.yml" <<'YAML'
 services:
   alertmanager:
     ports: !override ["127.0.0.1::9093"]
+    environment:
+      ALERTMANAGER_ALLOW_INSECURE_WEBHOOK: ${ALERTMANAGER_ALLOW_INSECURE_WEBHOOK:-}
   webhook:
     image: node:22-bookworm
     command:
@@ -46,6 +48,11 @@ if ! docker info >/dev/null 2>&1; then
 fi
 
 chmod 755 "$fixture"
+export NGINX_PUBLIC_HOST=app.test
+export NGINX_TLS_CERT_FILE="$fixture/fullchain.pem" NGINX_TLS_KEY_FILE="$fixture/privkey.pem"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=app.test \
+  -addext subjectAltName=DNS:app.test -keyout "$NGINX_TLS_KEY_FILE" -out "$NGINX_TLS_CERT_FILE" \
+  > /dev/null 2>&1
 touch "$ALERTMANAGER_WEBHOOK_URL_FILE" "$ALERTMANAGER_EMAIL_CONFIG_FILE"
 chmod 644 "$ALERTMANAGER_WEBHOOK_URL_FILE" "$ALERTMANAGER_EMAIL_CONFIG_FILE"
 if preflight >"$fixture/preflight.log" 2>&1; then
@@ -54,7 +61,17 @@ if preflight >"$fixture/preflight.log" 2>&1; then
 fi
 grep -q 'alertmanager_webhook_url' "$fixture/preflight.log"
 
+# Plain-HTTP webhooks leak pages; they need an explicit test-only opt-in.
 printf '%s\n' 'http://webhook:9090/alert' > "$ALERTMANAGER_WEBHOOK_URL_FILE"
+if preflight >"$fixture/preflight.log" 2>&1; then
+  echo 'FAIL: production preflight accepted an http:// webhook URL' >&2
+  exit 1
+fi
+grep -q 'https://' "$fixture/preflight.log"
+printf '%s\n' 'https://pager.example.test/alert' > "$ALERTMANAGER_WEBHOOK_URL_FILE"
+preflight
+printf '%s\n' 'http://webhook:9090/alert' > "$ALERTMANAGER_WEBHOOK_URL_FILE"
+export ALERTMANAGER_ALLOW_INSECURE_WEBHOOK=1
 preflight
 cat > "$fixture/local.yml" <<'YAML'
 route:

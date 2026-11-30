@@ -2,11 +2,16 @@
 set -eu
 
 webhook=/run/secrets/alertmanager_webhook_url
-if [ ! -r "$webhook" ] || ! awk '
-  NR == 1 && $0 ~ "^https?://[^/?#[:space:]]+" && !/[[:space:][:cntrl:]]/ {valid=1}
+# Pages carry incident details, so plain HTTP is only for the test sink.
+scheme='https'
+if [ "${ALERTMANAGER_ALLOW_INSECURE_WEBHOOK:-}" = 1 ]; then
+  scheme='https?'
+fi
+if [ ! -r "$webhook" ] || ! awk -v scheme="$scheme" '
+  NR == 1 && $0 ~ "^" scheme "://[^/?#[:space:]]+" && !/[[:space:][:cntrl:]]/ {valid=1}
   END {exit !(NR == 1 && valid)}
 ' "$webhook"; then
-  echo 'alertmanager_webhook_url must contain one HTTP(S) webhook URL readable by Alertmanager' >&2
+  echo 'alertmanager_webhook_url must contain one https:// webhook URL readable by Alertmanager' >&2
   exit 1
 fi
 
