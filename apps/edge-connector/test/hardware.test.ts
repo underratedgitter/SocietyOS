@@ -469,7 +469,10 @@ test('an entry relay is released after maxEnergizedMs only when its obstruction 
   // An unreadable sensor releases the entry relay, but not before the limit and never an exit.
   lost.add(3);
   await step(100);
-  assert.deepEqual(states(entryCoil), [false, true, false], 'the limit has already passed for this opening');
+  await step(100);
+  assert.deepEqual(states(entryCoil), [false, true], 'the limit counts from when the sensor was lost');
+  await step(900);
+  assert.deepEqual(states(entryCoil), [false, true, false]);
   assert.deepEqual(states(exitCoil), [true], 'an exit stays energized for egress');
   assert.equal(io.outputFault(), true);
 
@@ -484,6 +487,71 @@ test('an entry relay is released after maxEnergizedMs only when its obstruction 
   contacts.set(3, false);
   await step(1);
   assert.equal(io.outputFault(), false, 'the fault clears once the sensor is readable again');
+});
+
+test('a sensor lost after a long asserted obstruction does not release the entry relay until maxEnergizedMs after the loss', async (t) => {
+  const coil = await modbusCoil(t);
+  const contacts = new Map([[3, false]]);
+  const lost = new Set<number>();
+  const sensor = { host: '127.0.0.1', port: await discreteInputs(t, contacts, lost), unitId: 7, address: 3, debounceMs: 0 };
+  const cfg = parseOfflineConfig({ ...rawConfig, accessPoints: [
+    { id: entry, direction: 'ENTRY', obstructionInput: sensor,
+      relay: { type: 'MODBUS_TCP', host: '127.0.0.1', port: coil.port, unitId: 7, coil: 1, pulseMs: 50, maxEnergizedMs: 1_000 } },
+  ] }, env);
+  let now = 0;
+  const io = createHardwareIo(cfg, noLoopback, log, () => now);
+  const sense = io.sources({ emergency: async () => undefined, verify: async () => undefined })
+    .find(({ name }) => name === 'offline-obstruction-input');
+  assert(sense);
+  const step = async (ms: number) => { now += ms; await sense.tick(abort); await io.tickOutputs(); };
+  const states = () => coil.writes.map(({ on }) => on);
+  await step(0);
+  await io.actuate(entry, 'OPEN');
+  contacts.set(3, true);
+  for (let i = 0; i < 14; i++) await step(100);
+  assert.deepEqual(states(), [false, true], 'an asserted obstruction holds the relay past the limit');
+
+  lost.add(3);
+  await step(100);
+  await step(800);
+  assert.deepEqual(states(), [false, true], 'the person may still be in the gate: not released right after the loss');
+  assert.equal(io.outputFault(), false);
+  await step(200);
+  assert.deepEqual(states(), [false, true, false], 'released after the limit of continuous unavailability');
+  assert.equal(io.outputFault(), true);
+});
+
+test('a sensor that recovers restarts the unavailability timer', async (t) => {
+  const coil = await modbusCoil(t);
+  const contacts = new Map([[3, false]]);
+  const lost = new Set<number>();
+  const sensor = { host: '127.0.0.1', port: await discreteInputs(t, contacts, lost), unitId: 7, address: 3, debounceMs: 0 };
+  const cfg = parseOfflineConfig({ ...rawConfig, accessPoints: [
+    { id: entry, direction: 'ENTRY', obstructionInput: sensor,
+      relay: { type: 'MODBUS_TCP', host: '127.0.0.1', port: coil.port, unitId: 7, coil: 1, pulseMs: 50, maxEnergizedMs: 1_000 } },
+  ] }, env);
+  let now = 0;
+  const io = createHardwareIo(cfg, noLoopback, log, () => now);
+  const sense = io.sources({ emergency: async () => undefined, verify: async () => undefined })
+    .find(({ name }) => name === 'offline-obstruction-input');
+  assert(sense);
+  const step = async (ms: number) => { now += ms; await sense.tick(abort); await io.tickOutputs(); };
+  const states = () => coil.writes.map(({ on }) => on);
+  await step(0);
+  await io.actuate(entry, 'OPEN');
+  contacts.set(3, true);
+  await step(100);
+  lost.add(3);
+  await step(100);
+  await step(800);
+  lost.delete(3);
+  await step(100);
+  lost.add(3);
+  await step(100);
+  await step(800);
+  assert.deepEqual(states(), [false, true], 'two short outages do not add up');
+  await step(200);
+  assert.deepEqual(states(), [false, true, false]);
 });
 
 test('a hung relay does not delay another relay closing its pulse', async (t) => {

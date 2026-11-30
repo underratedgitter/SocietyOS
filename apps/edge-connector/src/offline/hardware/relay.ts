@@ -29,6 +29,8 @@ export class Relay {
   private retryAfter = -Infinity;
   // Since when the output is energized without an emergency hold; undefined once off or held.
   private energizedAt?: number;
+  // Since when the obstruction input has been continuously unavailable while energized.
+  private lostSince?: number;
   private forced = false;
   private reported = false;
 
@@ -104,13 +106,17 @@ export class Relay {
     this.closeAt = this.energizedAt = undefined;
   }
 
-  // Only an entry whose obstruction input cannot be read: never while obstruction is asserted,
-  // while held, or while a fire input blocks closing.
+  // Only an entry whose obstruction input has been unreadable for maxEnergizedMs while energized:
+  // an obstruction asserted until the sensor dropped out may still mean someone is in the gate.
+  // Never while held or while a fire input blocks closing.
   private async releaseUnattended(): Promise<boolean> {
     const { unattended } = this;
+    if (!unattended) return false;
     const now = this.now();
-    if (!unattended || this.held || this.energizedAt === undefined || now < this.retryAfter ||
-        now - this.energizedAt < this.config.maxEnergizedMs || !unattended.obstructionLost() || unattended.fireBlocks()) {
+    if (!unattended.obstructionLost()) this.lostSince = undefined;
+    else this.lostSince ??= now;
+    if (this.held || this.energizedAt === undefined || this.lostSince === undefined || now < this.retryAfter ||
+        now - Math.max(this.energizedAt, this.lostSince) < this.config.maxEnergizedMs || unattended.fireBlocks()) {
       return false;
     }
     try {
