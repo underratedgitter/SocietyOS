@@ -42,7 +42,7 @@ pitr="$COMPOSE_PROJECT_NAME-pitr"
 compose() { docker compose --env-file /dev/null "$@"; }
 cleanup() {
   docker rm -fv "$scratch" "$pitr" >/dev/null 2>&1 || true
-  compose down --volumes >/dev/null 2>&1 || true
+  compose down --volumes --rmi local >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
