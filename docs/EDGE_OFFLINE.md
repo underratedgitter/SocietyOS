@@ -14,6 +14,11 @@ A local SQLite transaction records each decision and reserves the visitor use be
 
 A credential may be redeemed independently on multiple offline nodes, or on an offline and an online node before reconciliation. Keep single-use passes on one offline controller where possible. Cloud revocations and assignment changes become visible on the next successful sync. Isolate the controller's storage and secrets, monitor queue depth and disk space, and keep the same journal for the life of the device ID. Restoring an older journal or cloning one across controllers can roll back reservations, cause sequence collisions or lose audit events. Provision a dedicated device ID for each journaling connector, including during restoration. Use a controlled key-rotation and replacement procedure.
 
+After API recovery, check the replayed ledger before recording manual entries
+from the paper log. The Guard Console backfill records the actual time and
+operator for missing manual entries. It leaves gate outputs and pass counts
+untouched. See [Record entries after an outage](RUNBOOK.md#record-entries-after-an-outage).
+
 ## Connector and local I/O configuration
 
 Use Node.js 24 and persistent storage accessible only to the connector service account. Configure `EDGE_CONFIG` as for vendor sync. A standalone offline controller can omit `sources`. If vendor ingestion runs in the same process, use its own device identities. Each access point needs a locally assigned direction because cloud access points describe hardware type. Configure a distinct point for each direction at a bidirectional opening.
