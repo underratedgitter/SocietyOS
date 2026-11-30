@@ -3,7 +3,7 @@ import type { Logger } from '../../log';
 import type { OfflineConfig } from '../config';
 import { type Actuator, ReleaseBlocked } from '../controller';
 import { Contact, INPUT_POLL_MS } from './contacts';
-import { OUTPUT_TICK_MS, Relay } from './relay';
+import { OUTPUT_TICK_MS, Relay, type Unattended } from './relay';
 
 type LocalInput = {
   emergency: (held: boolean) => Promise<unknown>;
@@ -29,8 +29,13 @@ export function createHardwareIo(config: OfflineConfig, fallback: Actuator, log:
     }
     if (relay) {
       const emergencyTarget = point.direction === 'EXIT' || point.releaseOnFireAlarm === true;
+      const unattended: Unattended | undefined = obstruction && point.direction === 'ENTRY' ? {
+        obstructionLost: () => !obstruction.available(),
+        fireBlocks: () => emergencyTarget && fireBlocksClose(),
+        onForced: () => log.error('entry relay released after maxEnergizedMs with the obstruction input unavailable', { accessPointId: id }),
+      } : undefined;
       relays.set(id, new Relay(relay, () =>
-        (!emergencyTarget || !fireBlocksClose()) && (!obstruction || obstruction.clear()), now, !emergencyTarget));
+        (!emergencyTarget || !fireBlocksClose()) && (!obstruction || obstruction.clear()), now, !emergencyTarget, unattended));
     }
   }
 
@@ -83,6 +88,7 @@ export function createHardwareIo(config: OfflineConfig, fallback: Actuator, log:
 
   return {
     actuate, tickOutputs,
+    outputFault: () => Array.from(relays.values()).some((relay) => relay.faulted()),
     canResetEmergency: () => fire === undefined || fire.clear(),
     canRelease: (id: string) => relays.get(id)?.canClose() ?? !fireBlocksClose(),
     sources(controller: LocalInput): Source[] {

@@ -54,6 +54,7 @@ function fixture(t: TestContext, pointConfig = config) {
   const blocked = new Set<string>();
   let reachable = true;
   let loseResponse = false;
+  let outputFault = false;
   const cloud: OfflineCloud = {
     snapshot: async () => {
       if (!reachable) throw new Error('link down');
@@ -74,13 +75,14 @@ function fixture(t: TestContext, pointConfig = config) {
     if (failing.has(id)) throw new Error('relay offline');
     if (blocked.has(id)) throw new ReleaseBlocked('release blocked');
     motions.push(`${id} ${command}`);
-  }, createLogger('offline-test'), Date.now);
+  }, createLogger('offline-test'), Date.now, undefined, () => outputFault);
   let controller = build();
   t.after(() => { journal.close(); rmSync(dir, { recursive: true, force: true }); });
   return {
     get controller() { return controller; },
     get journal() { return journal; },
     cacheFile: join(dir, 'cache'), cache, applied, health, motions, failing, blocked,
+    outputFault(value: boolean) { outputFault = value; },
     async outputError() {
       reachable = true;
       t.mock.timers.tick(60_000);
@@ -183,6 +185,15 @@ test('output errors clear on a later successful motion, per point, and blocked r
   f.blocked.add(exit);
   await assert.rejects(f.controller.emergency(false), /local emergency output failed/);
   assert.equal(await f.outputError(), false, 'a release blocked by fire or obstruction is not an output fault');
+});
+
+test('a hardware output fault is reported as a local output error until it clears', async (t) => {
+  const f = fixture(t);
+  assert.equal(await f.outputError(), false);
+  f.outputFault(true);
+  assert.equal(await f.outputError(), true);
+  f.outputFault(false);
+  assert.equal(await f.outputError(), false);
 });
 
 test('a durable journal reserves use before opening, including across credentials, restart and concurrent requests', async (t) => {

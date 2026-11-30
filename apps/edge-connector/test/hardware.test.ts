@@ -423,6 +423,69 @@ test('only a non-emergency relay is driven off at startup', async (t) => {
   assert.deepEqual(exitBoard.states, [], 'the exit relay is left to the emergency state');
 });
 
+test('maxEnergizedMs is validated and defaults to 60 seconds', () => {
+  const relay = { type: 'MODBUS_TCP', host: '127.0.0.1', unitId: 1, coil: 0, pulseMs: 500 };
+  const parse = (overrides: Record<string, unknown>) => parseOfflineConfig({ ...rawConfig, accessPoints: [
+    { id: entry, direction: 'ENTRY', relay: { ...relay, ...overrides } },
+  ] }, env).points[0]?.relay;
+  assert.equal(parse({})?.maxEnergizedMs, 60_000);
+  assert.equal(parse({ maxEnergizedMs: 500 })?.maxEnergizedMs, 500);
+  assert.equal(parse({ maxEnergizedMs: 3_600_000 })?.maxEnergizedMs, 3_600_000);
+  assert.throws(() => parse({ maxEnergizedMs: 499 }), /maxEnergizedMs/);
+  assert.throws(() => parse({ maxEnergizedMs: 3_600_001 }), /maxEnergizedMs/);
+  assert.throws(() => parse({ maxEnergizedMs: 1000.5 }), /maxEnergizedMs/);
+  assert.throws(() => parse({ maxEnergizedMs: '1000' }), /maxEnergizedMs/);
+});
+
+test('an entry relay is released after maxEnergizedMs only when its obstruction sensor is unavailable', async (t) => {
+  const [entryCoil, exitCoil] = [await modbusCoil(t), await modbusCoil(t)];
+  const contacts = new Map([[3, false]]);
+  const lost = new Set<number>();
+  const sensor = { host: '127.0.0.1', port: await discreteInputs(t, contacts, lost), unitId: 7, address: 3, debounceMs: 0 };
+  const relay = (port: number, coil: number) => ({ type: 'MODBUS_TCP', host: '127.0.0.1', port, unitId: 7, coil, pulseMs: 50, maxEnergizedMs: 1_000 });
+  const cfg = parseOfflineConfig({ ...rawConfig, accessPoints: [
+    { id: entry, direction: 'ENTRY', relay: relay(entryCoil.port, 1), obstructionInput: sensor },
+    { id: exit, direction: 'EXIT', relay: relay(exitCoil.port, 2), obstructionInput: sensor },
+  ] }, env);
+  let now = 0;
+  const io = createHardwareIo(cfg, noLoopback, log, () => now);
+  const sources = io.sources({ emergency: async () => undefined, verify: async () => undefined });
+  const sense = sources.find(({ name }) => name === 'offline-obstruction-input');
+  assert(sense);
+  const step = async (ms: number) => { now += ms; await sense.tick(abort); await io.tickOutputs(); };
+  const states = (coil: typeof entryCoil) => coil.writes.map(({ on }) => on);
+  await step(0);
+  assert.deepEqual(states(entryCoil), [false], 'startup de-energizes the entry relay');
+  assert.equal(io.outputFault(), false);
+
+  // An actively asserted obstruction is never overridden, however long it lasts.
+  await io.actuate(entry, 'OPEN');
+  await io.actuate(exit, 'OPEN');
+  contacts.set(3, true);
+  for (let i = 0; i < 10; i++) await step(500);
+  assert.deepEqual(states(entryCoil), [false, true]);
+  assert.equal(io.outputFault(), false);
+
+  // An unreadable sensor releases the entry relay, but not before the limit and never an exit.
+  lost.add(3);
+  await step(100);
+  assert.deepEqual(states(entryCoil), [false, true, false], 'the limit has already passed for this opening');
+  assert.deepEqual(states(exitCoil), [true], 'an exit stays energized for egress');
+  assert.equal(io.outputFault(), true);
+
+  await io.actuate(entry, 'OPEN');
+  await step(500);
+  assert.deepEqual(states(entryCoil), [false, true, false, true], 'not released before the limit');
+  await step(500);
+  assert.deepEqual(states(entryCoil), [false, true, false, true, false]);
+  assert.equal(io.outputFault(), true);
+
+  lost.delete(3);
+  contacts.set(3, false);
+  await step(1);
+  assert.equal(io.outputFault(), false, 'the fault clears once the sensor is readable again');
+});
+
 test('a hung relay does not delay another relay closing its pulse', async (t) => {
   const stuck = await modbusCoil(t, true);
   const healthy = await modbusCoil(t);

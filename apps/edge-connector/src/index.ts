@@ -57,7 +57,7 @@ async function buildOfflineSources(config: AppConfig): Promise<Source[]> {
   }
   const cloud = offlineCloud(createFetchClient(config.cloud.requestTimeoutMs, 'error'), config.cloud.baseUrl, cfg);
   const hardware = createHardwareIo(cfg, loopbackActuator(createFetchClient(1500, 'error'), cfg), offlineLog);
-  const offline = new OfflineController(cfg, cloud, cache, journal, hardware.actuate, offlineLog, undefined, hardware.canResetEmergency);
+  const offline = new OfflineController(cfg, cloud, cache, journal, hardware.actuate, offlineLog, undefined, hardware.canResetEmergency, hardware.outputFault);
   let closeInput: () => Promise<void>;
   try {
     closeInput = await startLocalInput(cfg, offline, offlineLog);

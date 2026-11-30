@@ -14,20 +14,43 @@ async function setState(config: RelayConfig, on: boolean): Promise<void> {
   if (!response.ok) throw new Error('HTTP relay did not acknowledge');
 }
 
+/** Lets an unattended entry relay be released when its obstruction sensor cannot be read. */
+export interface Unattended {
+  obstructionLost(): boolean;
+  fireBlocks(): boolean;
+  onForced(): void;
+}
+
 export class Relay {
   private pending = Promise.resolve();
   private held = false;
   private off = false;
   private closeAt?: number;
   private retryAfter = -Infinity;
+  // Since when the output is energized without an emergency hold; undefined once off or held.
+  private energizedAt?: number;
+  private forced = false;
+  private reported = false;
 
   constructor(
     private readonly config: RelayConfig,
     readonly canClose: () => boolean,
     private readonly now: () => number,
     initializeOff: boolean,
+    private readonly unattended?: Unattended,
   ) {
-    if (initializeOff) this.closeAt = this.now();
+    if (initializeOff) this.closeAt = this.energizedAt = this.now();
+  }
+
+  /** True after a forced release until the sensor is readable again and the fault has been reported. */
+  faulted(): boolean {
+    if (!this.forced) return false;
+    if (this.reported && !this.unattended?.obstructionLost()) {
+      this.forced = false;
+      return false;
+    }
+    this.reported = true;
+    return true;
   }
 
   command(command: Motion): Promise<void> {
@@ -35,14 +58,19 @@ export class Relay {
       if (command === 'HOLD_OPEN') {
         this.held = true;
         this.off = false;
-        this.closeAt = undefined;
+        this.closeAt = this.energizedAt = undefined;
         await setState(this.config, true);
       } else if (command === 'RELEASE_HOLD') {
         if (!this.held && this.closeAt !== undefined) return;
+        const wasHeld = this.held;
         this.held = false;
-        if (!this.off) await this.deactivate();
+        if (!this.off) {
+          this.energizedAt = wasHeld ? this.now() : this.energizedAt ?? this.now();
+          await this.deactivate();
+        }
       } else if (!this.held) {
         this.off = false;
+        this.energizedAt ??= this.now();
         try {
           await setState(this.config, true);
         } finally {
@@ -55,8 +83,9 @@ export class Relay {
   }
 
   tick(shuttingDown = false): Promise<void> {
-    if (!shuttingDown && this.closeAt === undefined) return Promise.resolve();
+    if (!shuttingDown && this.closeAt === undefined && this.energizedAt === undefined) return Promise.resolve();
     return this.serialize(async () => {
+      if (!shuttingDown && await this.releaseUnattended()) return;
       if (this.closeAt === undefined ||
           (!shuttingDown && this.now() < Math.max(this.closeAt, this.retryAfter)) || !this.canClose()) return;
       try {
@@ -72,7 +101,30 @@ export class Relay {
     if (!this.canClose()) throw new ReleaseBlocked('relay close blocked by local input');
     await setState(this.config, false);
     this.off = true;
-    this.closeAt = undefined;
+    this.closeAt = this.energizedAt = undefined;
+  }
+
+  // Only an entry whose obstruction input cannot be read: never while obstruction is asserted,
+  // while held, or while a fire input blocks closing.
+  private async releaseUnattended(): Promise<boolean> {
+    const { unattended } = this;
+    const now = this.now();
+    if (!unattended || this.held || this.energizedAt === undefined || now < this.retryAfter ||
+        now - this.energizedAt < this.config.maxEnergizedMs || !unattended.obstructionLost() || unattended.fireBlocks()) {
+      return false;
+    }
+    try {
+      await setState(this.config, false);
+    } catch (error) {
+      this.retryAfter = now + 1_000;
+      throw error;
+    }
+    this.off = true;
+    this.closeAt = this.energizedAt = undefined;
+    this.forced = true;
+    this.reported = false;
+    unattended.onForced();
+    return true;
   }
 
   private serialize(action: () => Promise<void>): Promise<void> {

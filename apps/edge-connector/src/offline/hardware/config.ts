@@ -16,7 +16,7 @@ export interface FireInputConfig extends ContactConfig {
   failSafeOnLoss: boolean;
 }
 
-export type RelayConfig = { pulseMs: number } & (
+export type RelayConfig = { pulseMs: number; maxEnergizedMs: number } & (
   | ({ type: 'MODBUS_TCP'; coil: number } & ModbusEndpoint)
   | { type: 'HTTP'; url: string }
 );
@@ -66,11 +66,12 @@ export function parseFireInput(value: unknown, invalid: Invalid): FireInputConfi
 export function parseRelay(value: unknown, invalid: Invalid): RelayConfig {
   const raw = record(value, invalid);
   const pulseMs = integer(raw.pulseMs, 25, 60_000, 'pulseMs', invalid);
+  const maxEnergizedMs = integer(raw.maxEnergizedMs === undefined ? 60_000 : raw.maxEnergizedMs, Math.max(pulseMs, 500), 3_600_000, 'maxEnergizedMs', invalid);
   if (raw.type === 'MODBUS_TCP') {
-    return { type: raw.type, pulseMs, ...endpoint(raw, invalid), coil: integer(raw.coil, 0, 65535, 'coil', invalid) };
+    return { type: raw.type, pulseMs, maxEnergizedMs, ...endpoint(raw, invalid), coil: integer(raw.coil, 0, 65535, 'coil', invalid) };
   }
   if (raw.type !== 'HTTP') return invalid('type');
   const url = typeof raw.url === 'string' ? URL.parse(raw.url) : null;
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) return invalid('url');
-  return { type: raw.type, pulseMs, url: url.href };
+  return { type: raw.type, pulseMs, maxEnergizedMs, url: url.href };
 }

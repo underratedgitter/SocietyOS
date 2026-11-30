@@ -45,6 +45,7 @@ export class OfflineController {
     private readonly log: Logger,
     private readonly elapsed = () => performance.now(),
     private readonly canResetEmergency = () => true,
+    private readonly outputFault = () => false,
   ) {
     this.points = new Map(config.points.map((point) => [point.id, point]));
     this.emergencyPoints = new Set(config.points
@@ -108,10 +109,11 @@ export class OfflineController {
       this.install(snapshot);
     }
     if (this.lastOutageMs !== undefined || this.elapsed() - this.lastHealthAt >= 60_000) {
+      const outputFault = this.outputFault();
       await this.cloud.health({
         edgeState: this.state, ...journal?.counts(), lastOutageMs: this.lastOutageMs,
         cacheAgeMs: Date.now() - Date.parse(snapshot.serverTime), emergencyHeld: this.held,
-        localAuditError: this.auditError, localOutputError: this.failedOutputs.size > 0,
+        localAuditError: this.auditError, localOutputError: this.failedOutputs.size > 0 || outputFault,
       });
       this.lastHealthAt = this.elapsed();
       this.lastOutageMs = undefined;
