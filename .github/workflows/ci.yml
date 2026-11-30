@@ -195,7 +195,11 @@ jobs:
           docker compose -f docker-compose.prod.yml config -q
           docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml config -q
       - name: Test production secret wiring
-        run: sh infrastructure/tests/production-secrets.sh
+        run: sh infrastructure/tests/production-secrets.sh --check-wiring
+      - name: Test production HTTPS and paging
+        run: |
+          sh infrastructure/tests/tls.sh
+          sh infrastructure/tests/alerting.sh
       - name: Syntax-check ops scripts
         run: for script in infrastructure/scripts/*.sh; do sh -n "$script"; done
       - name: Test MQTT credential bootstrap

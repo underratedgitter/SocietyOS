@@ -1,6 +1,13 @@
 # Local container smoke-test overlay. Do not use this for a public deployment.
 #   docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml up -d --build
 services:
+  nginx:
+    ports: !override
+      - "${NGINX_HTTP_BIND:-127.0.0.1:80}:80"
+    secrets: !reset []
+    volumes:
+      - ./infrastructure/nginx/preview.conf.template:/etc/nginx/templates/site.conf.template:ro
+
   api:
     environment:
       NODE_ENV: development

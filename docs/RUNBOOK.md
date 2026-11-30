@@ -1,15 +1,17 @@
 # Operations runbook
 
-On-call procedures for the single-host pilot deployment. Commands assume the
-repository root on the host and the production compose file:
+Run these commands from the repository root on the deployment host. Define
+the alias with the production base, observability overlay and host digest file.
 
 ```bash
-alias sos='docker compose -f docker-compose.prod.yml'
+alias sos='docker compose --env-file /dev/null -f docker-compose.prod.yml -f docker-compose.observability.yml -f /etc/societyos/compose.digest.yml'
 ```
 
+If MQTT TLS is published, add `-f docker-compose.mqtt-tls.yml` before the
+digest file in the alias and in the production preflight command. Export the
+host settings in the [deployment guide](DEPLOYMENT.md) before running Compose.
 Keep the [Compose secret files](DEPLOYMENT.md#1-configure-secrets) and generated
-broker credentials in the secret manager;
-never paste their values into an incident channel.
+broker credentials in the secret manager and out of incident channels.
 
 ## First five minutes
 
@@ -18,8 +20,8 @@ never paste their values into an incident channel.
 
    ```bash
    sos ps
-   curl -fsS http://localhost/healthz
-   curl -fsS http://localhost/api/v1/readyz | jq
+   curl -fsS "https://$NGINX_PUBLIC_HOST/healthz"
+   curl -fsS "https://$NGINX_PUBLIC_HOST/api/v1/readyz" | jq
    sos logs --since=15m api web nginx
    ```
 
@@ -42,7 +44,7 @@ for decisions; `message` is safe to show to users.
 
 ```bash
 sos ps
-sos up -d
+sos up -d --no-build --wait
 sos logs --tail=200 api
 ```
 
@@ -69,13 +71,9 @@ placeholder secrets or an `http://` `WEB_URL`.
 
 2. If the volume is full, free space and restart. Do not delete
    `postgres_data`.
-3. If the database is corrupted, restore the most recent verified dump:
-
-   ```bash
-   CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh backups/societyos-<stamp>.dump
-   ```
-
-4. After recovery, run `curl -fsS http://localhost/api/v1/readyz`, sign in, and
+3. If the database is corrupted, follow the [restore procedure](#restore-and-disaster-recovery)
+   with the most recent verified dump.
+4. After recovery, run `curl -fsS "https://$NGINX_PUBLIC_HOST/api/v1/readyz"`, sign in, and
    check the access log shows new events. Audit gaps are expected between the
    last backup and the incident; note the window in the ticket.
 
@@ -99,7 +97,7 @@ Work from the outside in:
    ```bash
    sos ps mosquitto
    sos logs --tail=100 mosquitto
-   curl -fsS http://localhost/api/v1/readyz | jq '.components.mqtt'
+   curl -fsS "https://$NGINX_PUBLIC_HOST/api/v1/readyz" | jq '.components.mqtt'
    ```
 
 5. If the command is `EXPIRED`, the 30-second window passed before delivery. The
@@ -280,20 +278,26 @@ including the code or key.
 ## Restore and disaster recovery
 
 1. Provision the host and check out the same revision.
-2. Restore `api_config`, `postgres_password` and `mqtt_health_options` to
-   `infrastructure/docker/secrets/`. Restore `infrastructure/docker/redis/password`
-   and Mosquitto's `passwd` and `acl` from the same backup. Apply the
-   [deployment permissions](DEPLOYMENT.md#1-configure-secrets) and restore any
-   custom `POSTGRES_USER` and `POSTGRES_DB` settings for Compose. If the backup
+2. Restore the [Compose secrets](DEPLOYMENT.md#1-configure-secrets), including
+   the HTTPS certificate and paging URL, and Mosquitto's `passwd` and `acl`.
+   Apply the [deployment permissions](DEPLOYMENT.md#1-configure-secrets) and
+   restore any custom `POSTGRES_USER` and `POSTGRES_DB` settings for Compose. If the backup
    predates Docker secrets, follow the [configuration migration steps](DEPLOYMENT.md#migrate-an-existing-envproduction-deployment).
-3. Start PostgreSQL and wait until it is healthy. Set `DUMP` to the verified
-   archive. The restore script restarts the application services and their
-   dependencies after the database transaction commits. Start the proxy last.
+3. Run the [production preflight](DEPLOYMENT.md#3-deploy-by-digest) and set
+   `DUMP` to the verified archive. The restore script accepts a single Compose
+   file. Pass it a private temporary rendering of the full stack so its API
+   and web recreation uses the release digests and observability settings.
 
    ```bash
    sos up -d --wait postgres
-   CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh "$DUMP"
-   sos up -d --wait
+   (
+     umask 077
+     restore_compose=$(mktemp) || exit 1
+     trap 'rm -f "$restore_compose"' EXIT
+     sos config --no-env-resolution > "$restore_compose" &&
+       COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_FILE="$restore_compose" CONFIRM_RESTORE=yes \
+       sh infrastructure/scripts/restore-postgres.sh "$DUMP"
+   ) && sos up -d --no-build --wait
    ```
 
    If the database transaction fails, it rolls back and leaves `api` and
@@ -306,6 +310,11 @@ including the code or key.
 Recovery targets for the pilot: RPO 24 hours (nightly dump), RTO 2 hours.
 
 ## Routine checks
+
+After a paging configuration change, run
+`sh infrastructure/scripts/alert-test-fire.sh` from the deployment host during
+an approved drill. Give the on-call recipient the reported drill ID and record
+when they confirm receipt. See [monitoring and paging](RELEASE.md#monitoring-and-paging).
 
 Daily:
 

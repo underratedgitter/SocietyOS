@@ -272,15 +272,15 @@ A new cross-tenant path should use `runWithRlsBypass('NEW_REASON', ...)` or
    owner URL and `DATABASE_URL` to the app role, for example
    `postgresql://societyos_app:<password>@postgres:5432/societyos?schema=public`.
    Percent-encode the password if needed.
-5. **Recreate the API.** Run `docker compose -f docker-compose.prod.yml up -d
-   --force-recreate api`, then check:
+5. **Recreate the API.** Use the [production alias](RUNBOOK.md) to run
+   `sos up -d --force-recreate api`, then check:
    - The log shows `RLS: enforced for database role "societyos_app"`.
    - `/api/v1/readyz` is healthy.
    - A sign-in and a society page work.
    - The logs show no `RLS: ... without tenant context` lines.
 
 For a fresh deployment, start `postgres` first
-(`docker compose -f docker-compose.prod.yml up -d postgres`), run step 3, write
+(`sos up -d --wait postgres`), run step 3, write
 `api_config` with both URLs, then start the stack. The role script works on an
 empty database, and its default privileges cover the tables that the first
 migration creates.
