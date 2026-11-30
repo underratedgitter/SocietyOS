@@ -21,7 +21,7 @@ const allowed = (reasonCode: string): Decision => ({ decision: 'AUTHORIZED', rea
 export class OfflineController {
   private snapshot: Snapshot | null = null;
   private readonly points: Map<string, LocalPoint>;
-  private readonly exits: LocalPoint[];
+  private readonly emergencyPoints: Set<string>;
   private readonly startedAt: number;
   private lastReachable?: number;
   private lastHealthAt = -Infinity;
@@ -42,9 +42,12 @@ export class OfflineController {
     private readonly actuate: Actuator,
     private readonly log: Logger,
     private readonly elapsed = () => performance.now(),
+    private readonly canResetEmergency = () => true,
   ) {
     this.points = new Map(config.points.map((point) => [point.id, point]));
-    this.exits = config.points.filter((point) => point.direction === 'EXIT');
+    this.emergencyPoints = new Set(config.points
+      .filter((point) => point.direction === 'EXIT' || point.releaseOnFireAlarm === true)
+      .map(({ id }) => id));
     this.startedAt = elapsed();
     if (config.maxCacheAgeMs > 72 * 3_600_000) {
       log.warn('offline cache can admit stale credentials for more than 72 hours');
@@ -182,12 +185,13 @@ export class OfflineController {
   }
 
   async emergency(held: boolean): Promise<void> {
+    if (!held && !this.canResetEmergency()) throw new Error('fire input must be clear to reset emergency hold');
     if (held) this.held = true;
     try {
       if (!this.journal) throw new Error('offline journal unavailable');
       if (this.heldDurably !== held) {
         const timestamp = new Date().toISOString();
-        this.journal.recordEmergency(held, this.exits.map(({ id }) => ({
+        this.journal.recordEmergency(held, [...this.emergencyPoints].map((id) => ({
           ...allowed(held ? 'EMERGENCY_OVERRIDE' : 'EMERGENCY_RESET'),
           accessPointId: id, credentialType: 'MANUAL_EMERGENCY', timestamp,
         })));
@@ -201,10 +205,11 @@ export class OfflineController {
     await this.restoreEgress();
   }
 
-  async restoreEgress(): Promise<void> {
+  async restoreEgress(canRelease: (id: string) => boolean = () => true): Promise<void> {
     const command = this.held ? 'HOLD_OPEN' : 'RELEASE_HOLD';
-    const targets = this.exits.filter(({ id }) => this.held || this.delivered.get(id) !== command || this.pendingMotions.has(id));
-    const outcomes = await Promise.allSettled(targets.map(({ id }) => this.sendMotion(id, command)));
+    const targets = [...this.emergencyPoints].filter((id) => this.held ||
+      (canRelease(id) && (this.delivered.get(id) !== command || this.pendingMotions.has(id))));
+    const outcomes = await Promise.allSettled(targets.map((id) => this.sendMotion(id, command)));
     if (outcomes.some((result) => result.status === 'rejected')) throw new Error('local emergency output failed');
   }
 
@@ -212,7 +217,7 @@ export class OfflineController {
     const last = this.pendingMotions.get(id);
     const next = (last ?? Promise.resolve()).catch(() => {}).then(async () => {
       // An emergency signal takes priority over a queued ordinary opening or reset.
-      const effective = this.held && this.exits.some((point) => point.id === id) ? 'HOLD_OPEN' : command;
+      const effective = this.held && this.emergencyPoints.has(id) ? 'HOLD_OPEN' : command;
       await this.actuate(id, effective);
       if (effective !== 'OPEN') this.delivered.set(id, effective);
     });

@@ -1,4 +1,5 @@
 import { ConfigError } from '../types';
+import { ContactConfig, FireInputConfig, RelayConfig, flag, parseContact, parseFireInput, parseRelay } from './hardware/config';
 
 export const MAX_POINTS = 128;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -9,6 +10,10 @@ export interface LocalPoint {
   direction: 'ENTRY' | 'EXIT';
   mode: 'FAIL_SAFE' | 'FAIL_SECURE';
   emergencyHashes: string[];
+  releaseOnFireAlarm?: boolean;
+  relay?: RelayConfig;
+  requestToExit?: ContactConfig;
+  obstructionInput?: ContactConfig;
 }
 
 export interface OfflineConfig {
@@ -16,7 +21,8 @@ export interface OfflineConfig {
   deviceToken: string;
   localSecret: string;
   listenPort: number;
-  actuatorPort: number;
+  actuatorPort?: number;
+  fireInput?: FireInputConfig;
   outageMs: number;
   maxCacheAgeMs: number;
   points: LocalPoint[];
@@ -49,6 +55,9 @@ export function parseOfflineConfig(raw: unknown, env: NodeJS.ProcessEnv): Offlin
     return invalid('accessPoints');
   }
   const ids = new Set<string>();
+  const relays = new Set<string>();
+  const at = (key: string) => (field: string): never => invalid(field ? `${key}.${field}` : key);
+  const fireInput = raw.fireInput === undefined ? undefined : parseFireInput(raw.fireInput, at('fireInput'));
   const points = accessPoints.map((point: unknown, i): LocalPoint => {
     const key = `accessPoints[${i}]`;
     if (!isRecord(point)) return invalid(key);
@@ -62,18 +71,30 @@ export function parseOfflineConfig(raw: unknown, env: NodeJS.ProcessEnv): Offlin
       typeof h === 'string' && DIGEST.test(h))) {
       return invalid(`${key}.emergencyHashes`);
     }
+    const releaseOnFireAlarm = flag(point.releaseOnFireAlarm, false, `${key}.releaseOnFireAlarm`, invalid);
+    if (releaseOnFireAlarm && direction !== 'ENTRY') return invalid(`${key}.releaseOnFireAlarm`);
+    const relay = point.relay === undefined ? undefined : parseRelay(point.relay, at(`${key}.relay`));
+    if (relay) {
+      const address = relay.type === 'HTTP' ? relay.url : JSON.stringify([relay.host, relay.port, relay.unitId, relay.coil]);
+      if (relays.has(address)) return invalid(`${key}.relay must have a distinct output`);
+      relays.add(address);
+    }
+    if (point.requestToExit !== undefined && direction !== 'EXIT') return invalid(`${key}.requestToExit`);
+    if (point.obstructionInput !== undefined && !relay) return invalid(`${key}.obstructionInput requires a hardware relay`);
+    const requestToExit = point.requestToExit === undefined ? undefined : parseContact(point.requestToExit, at(`${key}.requestToExit`));
+    const obstructionInput = point.obstructionInput === undefined ? undefined : parseContact(point.obstructionInput, at(`${key}.obstructionInput`));
     ids.add(id);
-    return { id, direction, mode, emergencyHashes: hashes };
+    return { id, direction, mode, emergencyHashes: hashes, releaseOnFireAlarm, relay, requestToExit, obstructionInput };
   });
   const deviceToken = secret('deviceTokenEnv');
   const localSecret = secret('localSecretEnv');
   const listenPort = port('listenPort');
-  const actuatorPort = port('actuatorPort');
+  const actuatorPort = raw.actuatorPort === undefined && points.every((point) => point.relay) ? undefined : port('actuatorPort');
   if (localSecret === deviceToken || listenPort === actuatorPort) return invalid('local secret and ports must be distinct');
   const outageSeconds = number('outageSeconds', 30, 86_400);
   if (!Number.isInteger(outageSeconds)) return invalid('outageSeconds');
   return {
-    deviceId, deviceToken, localSecret, listenPort, actuatorPort, points,
+    deviceId, deviceToken, localSecret, listenPort, actuatorPort, points, fireInput,
     outageMs: outageSeconds * 1000,
     maxCacheAgeMs: number('maxCacheAgeHours', 24, 8760) * 3_600_000,
   };

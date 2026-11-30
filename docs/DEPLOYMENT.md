@@ -441,6 +441,14 @@ Point your uptime monitor at `/healthz` and an alert at `/api/v1/readyz`
 returning non-200. A `degraded` broker or Redis shows up in `readyz` and should
 page only if gate verification is affected.
 
+### Optional on-site edge hardware
+
+Commission the local inputs and relays on a restricted hardware network before
+enabling live actuation. Record fire-safety professional approval for each
+entry configured to release on a fire alarm. Test the independent emergency
+release and obstruction interlocks with the connector powered off.
+[Edge hardware configuration and commissioning](EDGE_OFFLINE.md#built-in-hardware-adapters)
+
 ## Scaling limits
 
 The pilot stack is deliberately single-instance:

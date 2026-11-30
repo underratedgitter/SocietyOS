@@ -12,6 +12,7 @@ import { FileStateStore } from './state';
 import { ConfigError } from './types';
 import { OfflineController } from './offline/controller';
 import { OfflineJournal } from './offline/journal';
+import { createHardwareIo } from './offline/hardware/io';
 import { SnapshotStore } from './offline/snapshot';
 import { loopbackActuator, offlineCloud, startLocalInput } from './offline/transport';
 
@@ -55,7 +56,8 @@ async function buildOfflineSources(config: AppConfig): Promise<Source[]> {
     offlineLog.error('offline journal unavailable; entry disabled and egress held open');
   }
   const cloud = offlineCloud(createFetchClient(config.cloud.requestTimeoutMs, 'error'), config.cloud.baseUrl, cfg);
-  const offline = new OfflineController(cfg, cloud, cache, journal, loopbackActuator(createFetchClient(1500, 'error'), cfg), offlineLog);
+  const hardware = createHardwareIo(cfg, loopbackActuator(createFetchClient(1500, 'error'), cfg), offlineLog);
+  const offline = new OfflineController(cfg, cloud, cache, journal, hardware.actuate, offlineLog, undefined, hardware.canResetEmergency);
   let closeInput: () => Promise<void>;
   try {
     closeInput = await startLocalInput(cfg, offline, offlineLog);
@@ -64,14 +66,18 @@ async function buildOfflineSources(config: AppConfig): Promise<Source[]> {
     throw error;
   }
   return [
+    ...hardware.sources(offline),
     {
       name: 'offline-cloud', pollIntervalSec: Math.min(5, cfg.outageMs / 2000), maxRetryMs: 5_000,
       tick: () => offline.poll(), close: async () => {},
     },
     {
       name: 'offline-egress', pollIntervalSec: 1, maxRetryMs: 2_000,
-      tick: () => offline.restoreEgress(), close: async () => {
-        try { await closeInput(); } finally { journal?.close(); }
+      tick: () => offline.restoreEgress(hardware.canRelease), close: async () => {
+        try {
+          await closeInput();
+          await hardware.tickOutputs(true);
+        } finally { journal?.close(); }
       },
     },
   ];

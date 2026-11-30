@@ -41,7 +41,7 @@ const snapshot: Snapshot = {
   ],
 };
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, pointConfig = config) {
   t.mock.timers.enable({ apis: ['Date'], now: time });
   const dir = mkdtempSync(join(tmpdir(), 'edge-offline-'));
   const file = join(dir, 'journal.sqlite');
@@ -68,7 +68,7 @@ function fixture(t: TestContext) {
     },
     health: async (meta) => { health.push(meta); },
   };
-  const build = () => new OfflineController(config, cloud, cache, journal, async (id, command) => {
+  const build = () => new OfflineController(pointConfig, cloud, cache, journal, async (id, command) => {
     motions.push(`${id} ${command}`);
   }, createLogger('offline-test'), Date.now);
   let controller = build();
@@ -136,6 +136,29 @@ test('emergency holds every configured exit even with no cache or link, survives
   assert.deepEqual(f.motions.slice(2), [`${exit} HOLD_OPEN`, `${exit2} HOLD_OPEN`]);
   await f.controller.emergency(false);
   assert.deepEqual(f.motions.slice(4), [`${exit} RELEASE_HOLD`, `${exit2} RELEASE_HOLD`]);
+});
+
+test('emergency releases opted-in entry points across restart without admitting entry credentials', async (t) => {
+  const otherEntry = 'a0000000-0000-4000-8000-000000000004';
+  const f = fixture(t, {
+    ...config,
+    points: [
+      ...config.points.map((point) => ({ ...point, releaseOnFireAlarm: point.id === entry })),
+      { id: otherEntry, direction: 'ENTRY', mode: 'FAIL_SECURE', emergencyHashes: [] },
+    ],
+  });
+  await f.disconnect();
+  await f.controller.emergency(true);
+  assert.deepEqual(f.motions, [`${entry} HOLD_OPEN`, `${exit} HOLD_OPEN`, `${exit2} HOLD_OPEN`]);
+  assert.equal((await f.controller.verify(entry)).decision, 'DENIED');
+  assert.equal((await f.controller.verify(entry, 'PIN', hash('123456'))).decision, 'AUTHORIZED');
+  assert.equal(f.motions.at(-1), `${entry} HOLD_OPEN`);
+  assert.equal(f.journal.pending().filter((event) => event.reasonCode === 'EMERGENCY_OVERRIDE').length, 3);
+  f.restart();
+  await f.controller.restoreEgress();
+  assert.deepEqual(f.motions.slice(4), [`${entry} HOLD_OPEN`, `${exit} HOLD_OPEN`, `${exit2} HOLD_OPEN`]);
+  await f.controller.emergency(false);
+  assert.deepEqual(f.motions.slice(7), [`${entry} RELEASE_HOLD`, `${exit} RELEASE_HOLD`, `${exit2} RELEASE_HOLD`]);
 });
 
 test('a durable journal reserves use before opening, including across credentials, restart and concurrent requests', async (t) => {

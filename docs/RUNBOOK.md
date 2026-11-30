@@ -201,6 +201,18 @@ reachable.
 - If the controller reports `FAULT`, disable it to stop accepting credentials at
   that gate and route visitors to another access point.
 
+### Edge hardware hold or obstruction
+
+- Check the edge connector log for hardware input communication loss, fire hold
+  acknowledgment failure, and relay close errors. Match the logged point to
+  the installed wiring and confirm physical gate position on site.
+- Fire input loss can assert a durable hold. After site staff confirm it is
+  safe to reset, restore communications and confirm the fire contact is
+  normal. Use the authenticated local reset. A 503 can indicate a fire input
+  that is still unsafe to reset or an obstruction that is deferring relay
+  release. Keep the physical interlocks in service and confirm the result at
+  the gate. [Edge local reset and input settings](EDGE_OFFLINE.md#built-in-hardware-adapters)
+
 ## Redis outage
 
 Redis backs rate limiting. Production startup requires a successful Redis
