@@ -52,7 +52,7 @@ if preflight >"$fixture/preflight.log" 2>&1; then
   echo 'FAIL: production preflight accepted missing paging configuration' >&2
   exit 1
 fi
-rg -q 'alertmanager_webhook_url' "$fixture/preflight.log"
+grep -q 'alertmanager_webhook_url' "$fixture/preflight.log"
 
 printf '%s\n' 'http://webhook:9090/alert' > "$ALERTMANAGER_WEBHOOK_URL_FILE"
 preflight
@@ -72,14 +72,14 @@ if preflight -f "$fixture/local-compose.yml" >"$fixture/preflight.log" 2>&1; the
   echo 'FAIL: production preflight accepted the local placeholder route' >&2
   exit 1
 fi
-rg -q 'on-call' "$fixture/preflight.log"
+grep -q 'on-call' "$fixture/preflight.log"
 
 printf '%s\n' 'bad smtp configuration' > "$ALERTMANAGER_EMAIL_CONFIG_FILE"
 if preflight >"$fixture/preflight.log" 2>&1; then
   echo 'FAIL: production preflight accepted invalid SMTP configuration' >&2
   exit 1
 fi
-rg -q 'Alertmanager configuration' "$fixture/preflight.log"
+grep -q 'Alertmanager configuration' "$fixture/preflight.log"
 cat > "$ALERTMANAGER_EMAIL_CONFIG_FILE" <<'YAML'
 - to: on-call@example.test
   from: societyos@example.test
@@ -98,7 +98,7 @@ compose exec -T alertmanager /bin/amtool config routes test \
   alertname=SocietyOSApiDown severity=critical
 sh infrastructure/scripts/alert-test-fire.sh "http://$(compose port alertmanager 9093)"
 for attempt in $(seq 1 45); do
-  if compose logs --no-color webhook | rg -q 'Synthetic page received'; then
+  if compose logs --no-color webhook | grep -q 'Synthetic page received'; then
     echo 'PASS: production paging preflight and synthetic webhook delivery'
     exit 0
   fi
