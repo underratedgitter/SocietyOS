@@ -1,7 +1,11 @@
 server {
   listen 80 default_server;
   server_name ${NGINX_PUBLIC_HOST};
-  return 308 https://${NGINX_PUBLIC_HOST}$request_uri;
+  # NGINX_HTTP_DEVICE_PUSH must be "on" or "off"; any other value fails startup.
+  include /etc/nginx/device-push-${NGINX_HTTP_DEVICE_PUSH}.conf;
+  location / {
+    return 308 https://${NGINX_PUBLIC_HOST}$request_uri;
+  }
 }
 
 server {

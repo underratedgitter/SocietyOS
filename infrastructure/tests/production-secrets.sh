@@ -21,7 +21,30 @@ compose "$@" config --no-env-resolution --format json |
     and (.services.alertmanager.secrets | any(.source == "alertmanager_webhook_url"))
   ' >/dev/null
 
+fail() {
+  echo "$1" >&2
+  exit 1
+}
+
 if [ "$check_only" = false ]; then
+  host=${NGINX_PUBLIC_HOST:-}
+  case $host in
+    '' | [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt])
+      fail 'NGINX_PUBLIC_HOST must be set to the public DNS name, not empty or localhost' ;;
+  esac
+  cert=${NGINX_TLS_CERT_FILE:-infrastructure/docker/secrets/nginx_tls_cert}
+  key=${NGINX_TLS_KEY_FILE:-infrastructure/docker/secrets/nginx_tls_key}
+  openssl x509 -in "$cert" -noout >/dev/null 2>&1 </dev/null ||
+    fail "Nginx TLS certificate $cert is missing, unreadable or not a valid PEM certificate"
+  openssl pkey -in "$key" -passin pass: -noout >/dev/null 2>&1 </dev/null ||
+    fail "Nginx TLS key $key is missing, unreadable, encrypted or not a valid PEM private key"
+  cert_public_key=$(openssl x509 -in "$cert" -noout -pubkey 2>/dev/null </dev/null)
+  key_public_key=$(openssl pkey -in "$key" -passin pass: -pubout 2>/dev/null </dev/null)
+  [ "$cert_public_key" = "$key_public_key" ] ||
+    fail 'Nginx TLS certificate and private key do not match'
+  openssl x509 -in "$cert" -noout -checkhost "$host" 2>/dev/null </dev/null |
+    grep -q ' does match certificate$' ||
+    fail "Nginx TLS certificate does not cover NGINX_PUBLIC_HOST $host"
   compose "$@" run --rm -T --no-deps alertmanager --check
   echo 'PASS: production paging preflight'
 fi

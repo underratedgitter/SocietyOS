@@ -165,7 +165,8 @@ services:
     restart: unless-stopped
     environment:
       NGINX_PUBLIC_HOST: ${NGINX_PUBLIC_HOST:-localhost}
-      NGINX_ENVSUBST_FILTER: "^NGINX_PUBLIC_HOST$"
+      NGINX_HTTP_DEVICE_PUSH: ${NGINX_HTTP_DEVICE_PUSH:-off}
+      NGINX_ENVSUBST_FILTER: "^NGINX_(PUBLIC_HOST|HTTP_DEVICE_PUSH)$"
     ports:
       - "${NGINX_HTTP_BIND:-0.0.0.0:80}:80"
       - "${NGINX_HTTPS_BIND:-0.0.0.0:443}:443"
@@ -180,6 +181,9 @@ services:
     volumes:
       - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./infrastructure/nginx/routes.conf:/etc/nginx/routes.conf:ro
+      - ./infrastructure/nginx/device-routes.conf:/etc/nginx/device-routes.conf:ro
+      - ./infrastructure/nginx/device-push-off.conf:/etc/nginx/device-push-off.conf:ro
+      - ./infrastructure/nginx/device-push-on.conf:/etc/nginx/device-push-on.conf:ro
       - ./infrastructure/nginx/site.conf.template:/etc/nginx/templates/site.conf.template:ro
     depends_on:
       web:
