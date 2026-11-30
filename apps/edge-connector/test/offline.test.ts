@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -57,6 +58,7 @@ function fixture(t: TestContext) {
   let clockOffsetMs = 0;
   let output: () => Promise<void> = async () => {};
   let loseResponse = false;
+  let rejectReplay = false;
   const cloud: OfflineCloud = {
     snapshot: async () => {
       if (!reachable) throw new Error('link down');
@@ -69,6 +71,7 @@ function fixture(t: TestContext) {
         applied.add(event.sequence);
       }
       if (loseResponse) throw new Error('response lost after transaction committed');
+      if (rejectReplay) return { syncedCount: 0, duplicateCount: 0, rejectedSequences: events.map(({ sequence }) => sequence) };
       return { syncedCount, duplicateCount: events.length - syncedCount, rejectedSequences: [] };
     },
     health: async (meta) => { health.push(meta); },
@@ -88,6 +91,7 @@ function fixture(t: TestContext) {
     clockOffset(value: number) { clockOffsetMs = value; },
     output(handler: () => Promise<void>) { output = handler; },
     loseResponse(value: boolean) { loseResponse = value; },
+    rejectReplay(value: boolean) { rejectReplay = value; },
     restart() { journal.close(); journal = new OfflineJournal(file, deviceId); controller = build(); },
     async disconnect() { await controller.poll(); reachable = false; t.mock.timers.tick(30_000); await assert.rejects(() => controller.poll(), /link down/); },
   };
@@ -283,6 +287,65 @@ test('MQTT loss uses local policy while HTTPS still works and recovers when MQTT
   await f.controller.poll();
   assert.equal(f.controller.state, 'ONLINE');
   assert.equal((await f.controller.verify(entry, 'PIN', hash('123456'))).reasonCode, 'USE_CLOUD');
+});
+
+test('retained rejected events do not keep the reader on local policy after MQTT recovers', async (t) => {
+  const f = fixture(t);
+  await f.controller.poll();
+  f.mqtt(false);
+  await f.controller.poll();
+  assert.equal((await f.controller.verify(entry, 'PIN', hash('123456'))).reasonCode, 'OFFLINE_VISITOR');
+  f.rejectReplay(true);
+  await f.controller.poll();
+  assert.deepEqual(f.journal.counts(), { queued: 0, rejected: 1 });
+  f.mqtt(true);
+  await f.controller.poll();
+  assert.equal(f.controller.state, 'ONLINE');
+});
+
+test('an existing journal without output tracking is upgraded in place', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'edge-journal-upgrade-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'journal.sqlite');
+  const legacy = new DatabaseSync(file);
+  legacy.exec(`
+    CREATE TABLE controller (id INTEGER PRIMARY KEY CHECK (id = 1), device_id TEXT NOT NULL, egress_hold INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE event (
+      sequence INTEGER PRIMARY KEY AUTOINCREMENT CHECK (sequence <= 2147483647),
+      payload TEXT NOT NULL, consumed_pass TEXT, rejected INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+  legacy.prepare('INSERT INTO controller(id, device_id) VALUES (1, ?)').run(deviceId);
+  legacy.prepare('INSERT INTO event(payload, consumed_pass) VALUES (?, ?)').run(JSON.stringify({
+    accessPointId: entry, decision: 'AUTHORIZED', reasonCode: 'OFFLINE_VISITOR', credentialType: 'PIN', passId,
+    timestamp: new Date(time).toISOString(),
+  }), passId);
+  legacy.close();
+  const journal = new OfflineJournal(file, deviceId);
+  t.after(() => journal.close());
+  assert.deepEqual(journal.pending().map(({ sequence, decision, reasonCode }) => ({ sequence, decision, reasonCode })), [
+    { sequence: 1, decision: 'AUTHORIZED', reasonCode: 'OFFLINE_VISITOR' },
+  ]);
+});
+
+test('reopening a journal marks an output without a result as unconfirmed and keeps its reservation', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'edge-journal-unconfirmed-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'journal.sqlite');
+  const event = {
+    accessPointId: entry, decision: 'AUTHORIZED', reasonCode: 'OFFLINE_VISITOR', credentialType: 'PIN', passId,
+    timestamp: new Date(time).toISOString(),
+  } as const;
+  const crashed = new OfflineJournal(file, deviceId);
+  assert.equal(crashed.record(event, 1, true).outputSequence, 1);
+  assert.deepEqual(crashed.pending(), []);
+  crashed.close();
+  const journal = new OfflineJournal(file, deviceId);
+  t.after(() => journal.close());
+  assert.deepEqual(journal.pending().map(({ decision, reasonCode }) => ({ decision, reasonCode })), [
+    { decision: 'AUTHORIZED', reasonCode: 'OFFLINE_OUTPUT_UNCONFIRMED' },
+  ]);
+  assert.equal(journal.record(event, 1, true).decision.reasonCode, 'OFFLINE_USE_LIMIT');
 });
 
 test('edge snapshot transport carries MQTT readiness to the controller', async () => {
