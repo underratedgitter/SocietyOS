@@ -336,11 +336,11 @@ describe('Device lifecycle and controller-outage handling (integration)', () => 
       expect(alerts.map(({ type }) => type)).toEqual(['EDGE_CLOCK_ERROR', 'EDGE_OFFLINE_EVENTS_REJECTED']);
     } finally {
       await prisma.securityAlert.deleteMany({ where });
-      await prisma.accessEvent.deleteMany({ where: { deviceId: id } });
-      await prisma.deviceEvent.deleteMany({ where: { deviceId: id } });
-      await prisma.deviceCredential.deleteMany({ where: { deviceId: id } });
-      await prisma.deviceAccessPoint.deleteMany({ where: { deviceId: id } });
-      await prisma.device.delete({ where: { id } });
+      await prisma.accessEvent.deleteMany({ where: { deviceId: id } }).catch(() => undefined);
+      await prisma.deviceEvent.deleteMany({ where: { deviceId: id } }).catch(() => undefined);
+      await prisma.deviceCredential.deleteMany({ where: { deviceId: id } }).catch(() => undefined);
+      await prisma.deviceAccessPoint.deleteMany({ where: { deviceId: id } }).catch(() => undefined);
+      await prisma.device.deleteMany({ where: { id } }).catch(() => undefined);
     }
   });
 
