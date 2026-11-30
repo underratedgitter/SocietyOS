@@ -89,3 +89,16 @@ The application workflow used Linux, Node 22.23.5, pnpm 12.15.0, `CI=true`, the 
 | `shasum -a 256` on the four blueprint PDF paths | 0 | Both root PDFs matched their `docs/requirements` counterparts and the root copies were removed with approval. |
 
 The focused production environment regressions returned 1 before the fixes and 0 afterward. The original security report is historical evidence of its own commands only. The current run independently exercised its tenant isolation, credential hashing, rate-limit and idempotency claims.
+
+## Launch packs
+
+Working documents for the launch blockers. Each is engineering-prepared; none replaces the professional or owner sign-off it names.
+
+| Pack | Use |
+| --- | --- |
+| [Pilot runbook](PILOT_RUNBOOK.md) | Supervised pilot at one or two societies: entry and exit criteria, training, manual fallback |
+| [Gate installer acceptance](GATE_INSTALLER_ACCEPTANCE.md) | Site acceptance sheet for edge offline control, for a qualified installer |
+| [Penetration test scope](PENTEST_SCOPE.md) | Scope and rules of engagement for the independent pentest |
+| [Pentest staging preparation](PENTEST_STAGING_PREP.md) | Isolated staging environment for the testers |
+| [Production go-live checklist](PRODUCTION_GOLIVE.md) | Hosting, TLS, backups, restore, PITR, paging and rollback |
+| [Legal review brief](legal/LEGAL_REVIEW_BRIEF.md) | DPDP Act 2023 questions for counsel |
