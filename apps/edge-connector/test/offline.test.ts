@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { ActuatorRefused, OfflineController, type OfflineCloud } from '../src/offline/controller';
+import { ActuatorRefused, OfflineController, ReleaseBlocked, type OfflineCloud } from '../src/offline/controller';
 import { parseOfflineConfig, type OfflineConfig } from '../src/offline/config';
 import { OfflineJournal } from '../src/offline/journal';
 import { SnapshotStore, type Snapshot } from '../src/offline/snapshot';
@@ -45,7 +45,7 @@ const snapshot: Snapshot = {
   ],
 };
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, pointConfig = config) {
   t.mock.timers.enable({ apis: ['Date'], now: time });
   const dir = mkdtempSync(join(tmpdir(), 'edge-offline-'));
   const file = join(dir, 'journal.sqlite');
@@ -54,12 +54,15 @@ function fixture(t: TestContext) {
   const applied = new Set<number>();
   const motions: string[] = [];
   const health: Record<string, unknown>[] = [];
+  const failing = new Set<string>();
+  const blocked = new Set<string>();
   let reachable = true;
   let mqttConnected = true;
   let clockOffsetMs = 0;
   let output: () => Promise<void> = async () => {};
   let loseResponse = false;
   let rejectReplay = false;
+  let outputFault = false;
   const cloud: OfflineCloud = {
     snapshot: async () => {
       if (!reachable) throw new Error('link down');
@@ -77,16 +80,25 @@ function fixture(t: TestContext) {
     },
     health: async (meta) => { health.push(meta); },
   };
-  const build = () => new OfflineController(config, cloud, cache, journal, async (id, command) => {
+  const build = () => new OfflineController(pointConfig, cloud, cache, journal, async (id, command) => {
+    if (failing.has(id)) throw new Error('relay offline');
+    if (blocked.has(id)) throw new ReleaseBlocked('release blocked');
     motions.push(`${id} ${command}`);
     await output();
-  }, createLogger('offline-test'), Date.now);
+  }, createLogger('offline-test'), Date.now, undefined, () => outputFault);
   let controller = build();
   t.after(() => { journal.close(); rmSync(dir, { recursive: true, force: true }); });
   return {
     get controller() { return controller; },
     get journal() { return journal; },
-    cacheFile: join(dir, 'cache'), cache, applied, health, motions,
+    cacheFile: join(dir, 'cache'), cache, applied, health, motions, failing, blocked,
+    outputFault(value: boolean) { outputFault = value; },
+    async outputError() {
+      reachable = true;
+      t.mock.timers.tick(60_000);
+      await controller.poll();
+      return health.at(-1)?.localOutputError;
+    },
     reachable(value: boolean) { reachable = value; },
     mqtt(value: boolean) { mqttConnected = value; },
     clockOffset(value: number) { clockOffsetMs = value; },
@@ -150,6 +162,52 @@ test('emergency holds every configured exit even with no cache or link, survives
   assert.deepEqual(f.motions.slice(2), [`${exit} HOLD_OPEN`, `${exit2} HOLD_OPEN`]);
   await f.controller.emergency(false);
   assert.deepEqual(f.motions.slice(4), [`${exit} RELEASE_HOLD`, `${exit2} RELEASE_HOLD`]);
+});
+
+test('emergency releases opted-in entry points across restart without admitting entry credentials', async (t) => {
+  const otherEntry = 'a0000000-0000-4000-8000-000000000004';
+  const f = fixture(t, {
+    ...config,
+    points: [
+      ...config.points.map((point) => ({ ...point, releaseOnFireAlarm: point.id === entry })),
+      { id: otherEntry, direction: 'ENTRY', mode: 'FAIL_SECURE', emergencyHashes: [] },
+    ],
+  });
+  await f.disconnect();
+  await f.controller.emergency(true);
+  assert.deepEqual(f.motions, [`${entry} HOLD_OPEN`, `${exit} HOLD_OPEN`, `${exit2} HOLD_OPEN`]);
+  assert.equal((await f.controller.verify(entry)).decision, 'DENIED');
+  assert.equal((await f.controller.verify(entry, 'PIN', hash('123456'))).decision, 'AUTHORIZED');
+  assert.equal(f.motions.at(-1), `${entry} HOLD_OPEN`);
+  assert.equal(f.journal.pending().filter((event) => event.reasonCode === 'EMERGENCY_OVERRIDE').length, 3);
+  f.restart();
+  await f.controller.restoreEgress();
+  assert.deepEqual(f.motions.slice(4), [`${entry} HOLD_OPEN`, `${exit} HOLD_OPEN`, `${exit2} HOLD_OPEN`]);
+  await f.controller.emergency(false);
+  assert.deepEqual(f.motions.slice(7), [`${entry} RELEASE_HOLD`, `${exit} RELEASE_HOLD`, `${exit2} RELEASE_HOLD`]);
+});
+
+test('output errors clear on a later successful motion, per point, and blocked releases are not output errors', async (t) => {
+  const f = fixture(t);
+  assert.equal(await f.outputError(), false);
+  f.failing.add(exit);
+  await assert.rejects(f.controller.emergency(true), /local emergency output failed/);
+  assert.equal(await f.outputError(), true, 'a success on another point does not mask the failure');
+  f.failing.clear();
+  await f.controller.restoreEgress();
+  assert.equal(await f.outputError(), false);
+  f.blocked.add(exit);
+  await assert.rejects(f.controller.emergency(false), /local emergency output failed/);
+  assert.equal(await f.outputError(), false, 'a release blocked by fire or obstruction is not an output fault');
+});
+
+test('a hardware output fault is reported as a local output error until it clears', async (t) => {
+  const f = fixture(t);
+  assert.equal(await f.outputError(), false);
+  f.outputFault(true);
+  assert.equal(await f.outputError(), true);
+  f.outputFault(false);
+  assert.equal(await f.outputError(), false);
 });
 
 test('a durable journal reserves use before opening, including across credentials, restart and concurrent requests', async (t) => {

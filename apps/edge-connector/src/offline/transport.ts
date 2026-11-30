@@ -50,6 +50,7 @@ export function offlineCloud(http: HttpClient, baseUrl: string, config: OfflineC
 
 export function loopbackActuator(http: HttpClient, config: OfflineConfig): Actuator {
   return async (id, command) => {
+    if (config.actuatorPort === undefined) throw new Error('loopback actuator not configured');
     let res;
     try {
       res = await http.request({

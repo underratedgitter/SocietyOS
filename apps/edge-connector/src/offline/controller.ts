@@ -17,6 +17,8 @@ export interface OfflineCloud {
 export class SnapshotRejected extends Error {}
 /** The actuator definitively did not act (connection refused or an explicit non-2xx reply). Timeouts and other errors are not. */
 export class ActuatorRefused extends Error {}
+/** A close or release that local safety inputs (fire, obstruction) refused. It is not an output fault. */
+export class ReleaseBlocked extends Error {}
 
 const denied = (reasonCode: string): Decision => ({ decision: 'DENIED', reasonCode });
 const allowed = (reasonCode: string): Decision => ({ decision: 'AUTHORIZED', reasonCode });
@@ -24,7 +26,7 @@ const allowed = (reasonCode: string): Decision => ({ decision: 'AUTHORIZED', rea
 export class OfflineController {
   private snapshot: Snapshot | null = null;
   private readonly points: Map<string, LocalPoint>;
-  private readonly exits: LocalPoint[];
+  private readonly emergencyPoints: Set<string>;
   private readonly startedAt: number;
   private lastReachable?: number;
   private mqttOutageAt?: number;
@@ -37,6 +39,7 @@ export class OfflineController {
   private auditError = false;
   private outputError = false;
   private clockError = false;
+  private readonly failedOutputs = new Set<string>();
   private readonly pendingMotions = new Map<string, Promise<void>>();
   private lastWall = Date.now();
   private readonly delivered = new Map<string, Motion>();
@@ -50,9 +53,13 @@ export class OfflineController {
     private readonly actuate: Actuator,
     private readonly log: Logger,
     private readonly elapsed = () => performance.now(),
+    private readonly canResetEmergency = () => true,
+    private readonly outputFault = () => false,
   ) {
     this.points = new Map(config.points.map((point) => [point.id, point]));
-    this.exits = config.points.filter((point) => point.direction === 'EXIT');
+    this.emergencyPoints = new Set(config.points
+      .filter((point) => point.direction === 'EXIT' || point.releaseOnFireAlarm === true)
+      .map(({ id }) => id));
     this.startedAt = elapsed();
     if (config.maxCacheAgeMs > 72 * 3_600_000) {
       log.warn('offline cache can admit stale credentials for more than 72 hours');
@@ -150,12 +157,13 @@ export class OfflineController {
       this.log.error('offline journal counts unavailable');
     }
     const { auditError, outputError, clockError } = this;
+    const outputFault = this.outputFault();
     this.auditError = this.outputError = this.clockError = false;
     try {
       await this.cloud.health({
         edgeState, ...counts, lastOutageMs: this.lastOutageMs,
         cacheAgeMs: Date.now() - Date.parse(serverTime), emergencyHeld: this.held,
-        localAuditError: !this.journal || auditError, localOutputError: outputError, clockError,
+        localAuditError: !this.journal || auditError, localOutputError: outputError || this.failedOutputs.size > 0 || outputFault, clockError,
       });
     } catch (error) {
       this.auditError ||= auditError;
@@ -260,12 +268,13 @@ export class OfflineController {
   }
 
   async emergency(held: boolean): Promise<void> {
+    if (!held && !this.canResetEmergency()) throw new Error('fire input must be clear to reset emergency hold');
     if (held) this.held = true;
     try {
       if (!this.journal) throw new Error('offline journal unavailable');
       if (this.heldDurably !== held) {
         const timestamp = new Date().toISOString();
-        this.journal.recordEmergency(held, this.exits.map(({ id }) => ({
+        this.journal.recordEmergency(held, [...this.emergencyPoints].map((id) => ({
           ...allowed(held ? 'EMERGENCY_OVERRIDE' : 'EMERGENCY_RESET'),
           accessPointId: id, credentialType: 'MANUAL_EMERGENCY', timestamp,
         })));
@@ -279,10 +288,11 @@ export class OfflineController {
     await this.restoreEgress();
   }
 
-  async restoreEgress(): Promise<void> {
+  async restoreEgress(canRelease: (id: string) => boolean = () => true): Promise<void> {
     const command = this.held ? 'HOLD_OPEN' : 'RELEASE_HOLD';
-    const targets = this.exits.filter(({ id }) => this.held || this.delivered.get(id) !== command || this.pendingMotions.has(id));
-    const outcomes = await Promise.allSettled(targets.map(({ id }) => this.sendMotion(id, command)));
+    const targets = [...this.emergencyPoints].filter((id) => this.held ||
+      (canRelease(id) && (this.delivered.get(id) !== command || this.pendingMotions.has(id))));
+    const outcomes = await Promise.allSettled(targets.map((id) => this.sendMotion(id, command)));
     if (outcomes.some((result) => result.status === 'rejected')) throw new Error('local emergency output failed');
   }
 
@@ -290,17 +300,23 @@ export class OfflineController {
     const last = this.pendingMotions.get(id);
     const next = (last ?? Promise.resolve()).catch(() => {}).then(async () => {
       // An emergency signal takes priority over a queued ordinary opening or reset.
-      const effective = this.held && this.exits.some((point) => point.id === id) ? 'HOLD_OPEN' : command;
+      const effective = this.held && this.emergencyPoints.has(id) ? 'HOLD_OPEN' : command;
       await this.actuate(id, effective);
       if (effective !== 'OPEN') this.delivered.set(id, effective);
     });
     this.pendingMotions.set(id, next);
     try {
       await next;
+      this.failedOutputs.delete(id);
     } catch (error) {
       if (command !== 'OPEN') this.delivered.delete(id);
-      this.outputError = true;
-      this.log.error('local gate output not acknowledged', { accessPointId: id, command });
+      if (error instanceof ReleaseBlocked) {
+        this.log.warn('local gate release blocked by a safety input', { accessPointId: id, command });
+      } else {
+        this.outputError = true;
+        this.failedOutputs.add(id);
+        this.log.error('local gate output not acknowledged', { accessPointId: id, command });
+      }
       throw new Error('local gate output not acknowledged', { cause: error });
     } finally {
       if (this.pendingMotions.get(id) === next) this.pendingMotions.delete(id);

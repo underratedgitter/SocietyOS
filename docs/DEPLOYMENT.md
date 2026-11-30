@@ -448,6 +448,14 @@ offline replay faults. These alerts describe the controller's reports and API
 replay results. See [Edge offline gate control](EDGE_OFFLINE.md) for alert names
 and commissioning checks.
 
+### Optional on-site edge hardware
+
+Commission the local inputs and relays on a restricted hardware network before
+enabling live actuation. Record fire-safety professional approval for each
+entry configured to release on a fire alarm. Test the independent emergency
+release and obstruction interlocks with the connector powered off.
+[Edge hardware configuration and commissioning](EDGE_OFFLINE.md#built-in-hardware-adapters)
+
 ## Scaling limits
 
 The pilot stack is deliberately single-instance:
