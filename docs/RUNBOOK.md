@@ -91,8 +91,10 @@ Work from the outside in:
 1. **Did the API authorize the credential?** Guard console → *Entry log* shows
    the decision and `reasonCode`. Denials are expected for expired, revoked,
    exhausted or wrong-gate passes.
-2. **Did the guard press Open gate?** Verification in the guard console only
-   records the decision. The same guard can issue one command at the verified
+2. **Did the guard press Open gate?** Verification in the guard console (and
+   in kiosk mode, which uses the same endpoint) only records the decision and
+   never opens the gate; the kiosk has no Open gate button, so a signed-in
+   guard must use the console. The same guard can issue one command at the verified
    gate within 60 seconds by default. Check the `GUARD_GATE_OPEN` audit action
    for the attempt outcome and the command ID if one was issued. The API limits
    attempts to 20 per minute per signed-in user or per IP for unauthenticated

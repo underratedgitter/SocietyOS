@@ -37,6 +37,7 @@ const MANAGED_KEYS = [
   'OIDC_DISPLAY_NAME',
   'OIDC_ALLOWED_EMAIL_DOMAINS',
   'VISITOR_RETENTION_DAYS',
+  'GUARD_GATE_OPEN_WINDOW_SECONDS',
   'EVENT_RETENTION_DAYS',
   'EXPIRED_SESSION_RETENTION_DAYS',
   'EXPIRED_IDEMPOTENCY_RETENTION_DAYS',
@@ -80,6 +81,18 @@ describe('loadEnv notification provider validation', () => {
   ])('validates the privacy period %s', (key, value) => {
     process.env[key] = value;
     expect(() => loadEnv()).toThrow(key);
+  });
+
+  it('defaults the guard gate open window to 60 seconds and accepts up to 300', () => {
+    expect(loadEnv().guardGateOpenWindowSeconds).toBe(60);
+    resetEnvCacheForTests();
+    process.env.GUARD_GATE_OPEN_WINDOW_SECONDS = '300';
+    expect(loadEnv().guardGateOpenWindowSeconds).toBe(300);
+  });
+
+  it.each(['0', '301', '1.5'])('rejects a guard gate open window of %s seconds', (value) => {
+    process.env.GUARD_GATE_OPEN_WINDOW_SECONDS = value;
+    expect(() => loadEnv()).toThrow('GUARD_GATE_OPEN_WINDOW_SECONDS');
   });
 
   function useProduction(): void {
