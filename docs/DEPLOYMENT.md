@@ -418,6 +418,10 @@ the site over HTTPS.
    sh infrastructure/scripts/backup-postgres.sh
    ```
 
+   A new, empty PostgreSQL data directory refuses a prefix that already holds
+   backups. Use a new prefix after any re-initialization (see the
+   [runbook](RUNBOOK.md#after-a-re-initialization-or-disaster-recovery)).
+
    Use the same `COMPOSE_PROJECT_NAME` and ordered Compose files for deploys,
    backups and production restores. Export any overlay interpolation values
    in the shell. Run these commands from the repository root. Compose aborts

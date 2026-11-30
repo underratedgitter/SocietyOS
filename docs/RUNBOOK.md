@@ -388,6 +388,27 @@ read-only verification.
    the approved logical restore procedure above using a fresh database. Keep the
    recovery container isolated from application traffic until it is removed.
 
+### After a re-initialization or disaster recovery
+
+WAL segment names restart at `000000010000000000000001` in every new cluster,
+so a new cluster that archives into an old prefix overwrites another cluster's
+WAL and breaks its recovery chain. WAL-G cannot guard against this here: its
+overwrite check decrypts the stored segment, which needs the private key that
+production hosts never hold. Whenever PostgreSQL starts on an empty data volume
+(a replacement host, a wiped volume, a restore into a fresh cluster or a cutover
+from a timestamp recovery):
+
+1. Set a new `BACKUP_S3_URI` prefix, for example `s3://societyos-backups/site-a-2`,
+   before the first start. Keep the old prefix, bucket credentials and key for
+   their recovery window. The entrypoint refuses to initialize a new data
+   directory against a prefix that already holds `wal_005/`, `basebackups_005/`
+   or `logical/` objects, and logs `already in use`.
+2. Start PostgreSQL, then run `backup-postgres.sh --base` and
+   `backup-postgres.sh` straight away so the new prefix has a base backup.
+3. Update the secret manager, cron environment and every Compose command to
+   the new prefix. Point recovery drills at the prefix that matches the
+   timestamp you recover.
+
 ## Routine checks
 
 Daily:

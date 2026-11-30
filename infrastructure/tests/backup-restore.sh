@@ -56,7 +56,17 @@ services:
       MINIO_ROOT_USER: backup-test
       MINIO_ROOT_PASSWORD: backup-test-password
       MINIO_DEFAULT_BUCKETS: societyos-backups
+    # A new data directory checks the archive prefix before starting, so the
+    # bucket must exist first.
+    healthcheck:
+      test: [CMD-SHELL, "test -d /bitnami/minio/data/societyos-backups && curl -fsS http://127.0.0.1:9000/minio/health/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     networks: [private]
+  postgres:
+    depends_on:
+      minio: {condition: service_healthy}
   # The production restore restarts api and web. Idle stand-ins keep the test
   # off the application images while exercising the real stop and start.
   api:
@@ -99,7 +109,7 @@ aws_access_key_id = backup-test
 aws_secret_access_key = backup-test-password
 INI
 compose build postgres
-image=$(compose config --images postgres)
+image="$COMPOSE_PROJECT_NAME-postgres"
 docker run --rm --network none -v "$work:/fixture" --entrypoint sh "$image" -ec '
   export GNUPGHOME=$(mktemp -d)
   gpg --batch --passphrase "" --quick-generate-key backup-test@example.invalid rsa2048 encr 0
@@ -191,6 +201,15 @@ for attempt in $(seq 1 60); do
   [ "$attempt" -lt 60 ] || { echo "WAL segment $segment was not archived" >&2; exit 1; }
   sleep 1
 done
+# PostgreSQL re-runs archive_command after an interrupted attempt. The host holds
+# only the public key, so WAL-G cannot decrypt a stored segment to compare it.
+# Keep WALG_PREVENT_WAL_OVERWRITE off: with it, this identical re-push fails
+# ("openpgp: incorrect key") and archiving would stall after a routine restart.
+compose exec -T --user postgres postgres sh -ec '
+  cd "$PGDATA/pg_wal"
+  wal-g wal-push "$1"
+  wal-g wal-push "$1"
+' sh "$segment"
 network=$(docker network ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" \
   --filter label=com.docker.compose.network=private)
 docker run -d --name "$pitr" --network "$network" \
@@ -215,3 +234,46 @@ done
 [ "$(pitr_sql "SELECT string_agg(id::text, ',' ORDER BY id) FROM backup_probe;")" = '1,2,3,4' ]
 [ "$(sql -At -c 'SELECT count(*) FROM backup_probe;')" = 5 ]
 echo 'PASS retention pruning and timestamp recovery with pre-target row present and post-target row absent'
+
+# A fresh data directory must refuse a prefix that already holds archives: its
+# temporary init server would archive from segment 1 into another cluster's WAL.
+store_ls() {
+  docker run --rm --network "$network" -v "$work/credentials:/credentials:ro" \
+    -e WALG_S3_PREFIX="$1" -e AWS_ENDPOINT="$BACKUP_S3_ENDPOINT" -e AWS_REGION=us-east-1 \
+    -e AWS_S3_FORCE_PATH_STYLE=true -e AWS_SHARED_CREDENTIALS_FILE=/credentials \
+    -e AWS_EC2_METADATA_DISABLED=true --entrypoint sh "$image" -c '
+      for dir in wal_005/ basebackups_005/ logical/; do wal-g st ls "$dir" | sed 1d; done'
+}
+compose rm -sfv api web postgres >/dev/null
+docker volume rm "${COMPOSE_PROJECT_NAME}_postgres_data" >/dev/null
+# Shutdown archives the last segments, so snapshot only after PostgreSQL stopped.
+before=$(store_ls "$BACKUP_S3_URI")
+[ -n "$before" ] || { echo 'The archive under test is empty' >&2; exit 1; }
+compose up -d postgres >/dev/null
+for attempt in $(seq 1 60); do
+  if compose logs postgres 2>&1 | grep -Fq 'is already in use'; then
+    break
+  fi
+  [ "$attempt" -lt 60 ] || { compose logs --tail 25 postgres >&2; echo 'Re-initialization into a used prefix was not refused' >&2; exit 1; }
+  sleep 1
+done
+compose rm -sf postgres >/dev/null
+[ "$(store_ls "$BACKUP_S3_URI")" = "$before" ] || { echo 'A refused re-initialization changed the archive' >&2; exit 1; }
+reinit_uri="$BACKUP_S3_URI-reinit"
+# A subshell keeps the new prefix from leaking into later commands.
+(BACKUP_S3_URI=$reinit_uri; export BACKUP_S3_URI; compose up -d --wait postgres)
+sql -q -c 'CREATE TABLE reinit_probe (id int);'
+segment=$(sql -At -c 'SELECT pg_walfile_name(pg_switch_wal());')
+for attempt in $(seq 1 60); do
+  if store_ls "$reinit_uri" | grep -Fq "$segment"; then
+    break
+  fi
+  [ "$attempt" -lt 60 ] || {
+    sql -c 'SELECT * FROM pg_stat_archiver;' >&2
+    store_ls "$reinit_uri" >&2
+    echo "WAL segment $segment was not archived under the new prefix" >&2
+    exit 1
+  }
+  sleep 1
+done
+echo 'PASS fresh cluster is refused an in-use prefix and archives into a new one'
