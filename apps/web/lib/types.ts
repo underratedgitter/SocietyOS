@@ -124,6 +124,7 @@ export interface VerifyResponse {
   accessEventId: string;
   commandId?: string;
   expiresAt?: string;
+  gateOpenExpiresAt?: string;
 }
 
 export interface Building {

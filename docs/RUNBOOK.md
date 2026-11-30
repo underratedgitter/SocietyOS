@@ -28,8 +28,10 @@ never paste their values into an incident channel.
      [PostgreSQL unavailable](#postgresql-unavailable).
    - `redis: degraded` → authentication limits fail closed. Gate verification
      continues with per-process limits.
-   - `mqtt: degraded` → guard and kiosk verification still work, but device
-     verification returns `CONTROLLER_UNAVAILABLE` and no gate opens.
+   - `mqtt: degraded` → guard and kiosk verification still work. A guard's
+     **Open gate** action and native device actuation return
+     `CONTROLLER_UNAVAILABLE`. Guards with an allowed decision can use the
+     site's manual opening procedure.
 4. Correlate a failing request by `x-request-id` from the browser response with
    the API log line and the `requestId` in the error envelope.
 5. Record the timeline in the incident ticket. Do not restart containers before
@@ -89,11 +91,16 @@ Work from the outside in:
 1. **Did the API authorize the credential?** Guard console → *Entry log* shows
    the decision and `reasonCode`. Denials are expected for expired, revoked,
    exhausted or wrong-gate passes.
-2. **Was a command issued?** Guard console → *Gate commands* (or admin *Gates &
-   devices*) shows `ISSUED`, `ACKNOWLEDGED`, `EXECUTED`, `FAILED` or `EXPIRED`.
-3. **Is the controller online?** Admin *Gates & devices* shows `lastSeenAt` and
-   status. A controller disables after missed heartbeats in the UI; the API
-   still records it `ACTIVE` until an operator disables it.
+2. **Did the guard press Open gate?** Verification in the guard console only
+   records the decision. The same guard can issue one command at the verified
+   gate within 60 seconds by default. Check the `GUARD_GATE_OPEN` audit action
+   for the attempt outcome and the command ID if one was issued. The API limits
+   attempts to 20 per minute per signed-in user or per IP for unauthenticated
+   requests.
+3. **Is the controller online?** Guard actuation needs an active native
+   controller assigned to that gate, a command signing credential, a heartbeat
+   in the last two minutes and a connected broker. If the console reports that
+   the controller is unavailable, follow the site's manual opening procedure.
 4. **Is the broker up?**
 
    ```bash
@@ -102,13 +109,14 @@ Work from the outside in:
    curl -fsS http://localhost/api/v1/readyz | jq '.components.mqtt'
    ```
 
-5. If the command is `EXPIRED`, the 30-second window passed before delivery. The
-   visitor can present the credential again; uses are only consumed at
-   authorization, not on a failed delivery. Check the access event before
-   assuming a free retry.
-6. If commands are `ISSUED` but never acknowledged, check the device firmware,
-   its broker credentials and the topic ACL. With the shared device identity,
-   confirm the controller uses `societyos-device`.
+5. Guard console → *Gate commands* (or admin *Gates & devices*) shows `ISSUED`,
+   `ACKNOWLEDGED`, `EXECUTED`, `FAILED` or `EXPIRED`. Issuing a command uses the
+   verification's open opportunity even if MQTT delivery later fails. Visitor
+   pass uses are counted at authorization. Check the current command status and
+   confirm physical gate position at the site.
+6. If commands remain `ISSUED`, check the device firmware, its broker
+   credentials and the topic ACL. With the shared device identity, confirm the
+   controller uses `societyos-device`.
 
 Never hand-open a gate by publishing an MQTT message. Commands must carry the
 per-device HMAC signature and are validated against the command row.

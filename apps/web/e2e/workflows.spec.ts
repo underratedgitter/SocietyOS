@@ -157,11 +157,8 @@ test('guard console gate controls and kiosk biometric resident mode', async ({ p
   await expect(page).toHaveURL(/\/guard$/);
   await expect(page.getByRole('heading', { name: 'Guard console' })).toBeVisible();
 
-  // Test Gate Visualizer and Pulse control
-  const pulseButton = page.getByRole('button', { name: /Open Gate Pulse/ });
-  await expect(pulseButton).toBeVisible();
-  await pulseButton.click();
-  await expect(page.getByText(/Gate opened for 10-second pulse/)).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open gate', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Emergency Egress Hold' })).toBeVisible();
 
   // Test Kiosk Biometric Mode
   await page.goto('/kiosk');

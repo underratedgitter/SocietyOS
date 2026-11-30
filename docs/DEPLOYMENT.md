@@ -153,6 +153,7 @@ directly on the API container.
 | `MQTT_TLS_REJECT_UNAUTHORIZED` | no | Defaults to `true`. Production requires certificate verification |
 | `COOKIE_SECURE` | no | Defaults to `true` in production; keep it true |
 | `RATE_LIMIT_ENABLED` | no | Defaults to `true` |
+| `GUARD_GATE_OPEN_WINDOW_SECONDS` | no | Seconds after an allowed guard verification in which the same guard can issue one **Open gate** command at that access point. Defaults to `60` and accepts integers from `1` to `300` |
 | `CORS_ORIGINS` | no | Extra comma-separated origins; `WEB_URL` is always allowed |
 | `NOTIFICATION_WEBHOOK_URL` / `NOTIFICATION_WEBHOOK_SECRET` | no | Outbound notification delivery |
 | `SMS_PROVIDER` / `TWILIO_*` / `MSG91_*` | no | Automated SMS delivery (`twilio`, `msg91`, or `mock`) |

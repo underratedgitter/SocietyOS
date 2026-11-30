@@ -27,11 +27,9 @@ export interface BiometricVerifyDto {
   type: 'FINGERPRINT' | 'FACE';
 }
 
-/** Set when the scan arrives from an authenticated gate reader rather than the guard console. */
-export interface BiometricVerifyOrigin {
-  deviceId: string;
-  requestId: string;
-}
+export type BiometricVerifyOrigin =
+  | { deviceId: string; requestId: string; actorUserId?: never }
+  | { actorUserId: string; requestId: string; deviceId?: never };
 
 @Injectable()
 export class BiometricsService implements OnModuleInit {
@@ -351,13 +349,14 @@ export class BiometricsService implements OnModuleInit {
     // Actuate real hardware on Biometrics: insert GateCommand into PostgreSQL and publish via MQTT
     // A reader-originated scan actuates the reader's own (already authenticated and linked)
     // controller rather than whichever device happens to be linked first.
-    const controller = accessPoint.devices.find((link) =>
+    const controller = origin?.actorUserId ? undefined : accessPoint.devices.find((link) =>
       link.device.status === 'ACTIVE' && (!origin?.deviceId || link.deviceId === origin.deviceId),
     );
     const deviceIdBio = controller?.deviceId;
     let gateCommand:
       | { status: 'ISSUED'; id: string }
-      | { status: 'FAILED'; error: string };
+      | { status: 'FAILED'; error: string }
+      | undefined;
 
     if (deviceIdBio) {
       const commandIdBio = crypto.randomUUID();
@@ -387,29 +386,32 @@ export class BiometricsService implements OnModuleInit {
         gateCommandOutcomes.labels('failed').inc(expired.count);
         gateCommand = { status: 'FAILED', error: errorMsg };
       }
-    } else {
+    } else if (!origin?.actorUserId) {
       gateCommand = {
         status: 'FAILED',
         error: 'No active device configured for access point',
       };
     }
 
+    const requestedAt = new Date();
     const accessEvent = await this.prisma.accessEvent.create({
       data: {
         societyId,
         accessPointId: dto.accessPointId,
         decision: 'AUTHORIZED',
         reasonCode: 'VALID_RESIDENT_BIOMETRIC',
-        source: 'BIOMETRIC_READER',
+        source: origin?.actorUserId ? 'GUARD_CONSOLE' : 'BIOMETRIC_READER',
         deviceId: origin?.deviceId,
         requestId: origin?.requestId,
+        requestedAt,
         meta: {
           userId: resident.id,
           userName: resident.name,
           flatNumber: resident.flatMemberships[0].flat.flatNumber,
           type: dto.type,
           algorithm: enrollment.algorithm,
-          gateCommand,
+          ...(gateCommand ? { gateCommand } : {}),
+          ...(origin?.actorUserId ? { actorUserId: origin.actorUserId } : {}),
         },
       },
     });
@@ -424,6 +426,9 @@ export class BiometricsService implements OnModuleInit {
         flatNumber: resident.flatMemberships[0].flat.flatNumber,
       },
       gateCommand,
+      ...(origin?.actorUserId ? {
+        gateOpenExpiresAt: new Date(requestedAt.getTime() + getEnv().guardGateOpenWindowSeconds * 1000).toISOString(),
+      } : {}),
     };
   }
 
