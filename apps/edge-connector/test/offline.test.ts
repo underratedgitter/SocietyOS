@@ -7,11 +7,12 @@ import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { OfflineController, type OfflineCloud } from '../src/offline/controller';
+import { ActuatorRefused, OfflineController, type OfflineCloud } from '../src/offline/controller';
 import { parseOfflineConfig, type OfflineConfig } from '../src/offline/config';
 import { OfflineJournal } from '../src/offline/journal';
 import { SnapshotStore, type Snapshot } from '../src/offline/snapshot';
-import { offlineCloud, startLocalInput } from '../src/offline/transport';
+import { loopbackActuator, offlineCloud, startLocalInput } from '../src/offline/transport';
+import { createFetchClient } from '../src/http';
 import { createLogger } from '../src/log';
 import { runSources } from '../src/runner';
 
@@ -183,7 +184,7 @@ test('failed /verify actuation audits a denial and releases the single-use pass'
     body: JSON.stringify({ accessPointId: entry, kind: 'PIN', credentialHash: hash('123456') }),
   });
   f.output(async () => {
-    throw new Error('actuator unavailable');
+    throw new ActuatorRefused('actuator refused');
   });
   assert.equal((await verify()).status, 503);
   assert.deepEqual(f.journal.pending().map(({ decision, reasonCode }) => ({ decision, reasonCode })), [
@@ -192,6 +193,33 @@ test('failed /verify actuation audits a denial and releases the single-use pass'
   f.output(async () => {});
   assert.deepEqual(await (await verify()).json(), { decision: 'AUTHORIZED', reasonCode: 'OFFLINE_VISITOR' });
   assert.deepEqual(await (await verify()).json(), { decision: 'DENIED', reasonCode: 'OFFLINE_USE_LIMIT' });
+});
+
+test('an actuator timeout keeps the reservation and records the output as unconfirmed', async (t) => {
+  const f = fixture(t);
+  await f.disconnect();
+  f.output(async () => { throw new DOMException('The operation was aborted due to timeout', 'TimeoutError'); });
+  await assert.rejects(() => f.controller.verify(entry, 'PIN', hash('123456')), /output not acknowledged/);
+  assert.deepEqual(f.journal.pending().map(({ decision, reasonCode }) => ({ decision, reasonCode })), [
+    { decision: 'AUTHORIZED', reasonCode: 'OFFLINE_OUTPUT_UNCONFIRMED' },
+  ]);
+  f.output(async () => {});
+  assert.equal((await f.controller.verify(entry, 'PIN', hash('123456'))).reasonCode, 'OFFLINE_USE_LIMIT');
+});
+
+test('the loopback actuator treats a closed port or a non-2xx reply as a definitive refusal and a timeout as unknown', async () => {
+  const open = config;
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+  const address = probe.address();
+  assert(address && typeof address !== 'string');
+  await new Promise<void>((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()));
+  await assert.rejects(() => loopbackActuator(createFetchClient(1500, 'error'), { ...open, actuatorPort: address.port })(entry, 'OPEN'), ActuatorRefused);
+  const reply = (status: number) => loopbackActuator({ request: async () => ({ status, headers: {}, json: undefined }) }, open);
+  await assert.rejects(() => reply(503)(entry, 'OPEN'), ActuatorRefused);
+  await assert.rejects(() => reply(200)(entry, 'OPEN'), (error: unknown) => error instanceof Error && !(error instanceof ActuatorRefused));
+  const timedOut = loopbackActuator({ request: async () => { throw new DOMException('timeout', 'TimeoutError'); } }, open);
+  await assert.rejects(() => timedOut(entry, 'OPEN'), (error: unknown) => !(error instanceof ActuatorRefused));
 });
 
 test('cloud replay cannot consume a visitor use while local actuation is in flight', async (t) => {
@@ -210,7 +238,7 @@ test('cloud replay cannot consume a visitor use while local actuation is in flig
     await f.controller.poll();
     assert.equal(f.applied.size, 0);
   } finally {
-    failOutput(new Error('actuator unavailable'));
+    failOutput(new ActuatorRefused('actuator refused'));
     await failure;
   }
   assert.equal(f.journal.pending()[0]?.reasonCode, 'OFFLINE_OUTPUT_FAILED');
@@ -303,6 +331,21 @@ test('retained rejected events do not keep the reader on local policy after MQTT
   assert.equal(f.controller.state, 'ONLINE');
 });
 
+test('a failed output-result write after a successful open still authorizes and recovers for replay', async (t) => {
+  const f = fixture(t);
+  await f.disconnect();
+  const finish = t.mock.method(f.journal, 'finishOutput', () => { throw new Error('disk full'); });
+  assert.deepEqual(await f.controller.verify(entry, 'PIN', hash('123456')), { decision: 'AUTHORIZED', reasonCode: 'OFFLINE_VISITOR' });
+  assert.deepEqual(f.journal.pending(), []);
+  finish.mock.restore();
+  f.reachable(true);
+  await f.controller.poll();
+  assert.equal(f.applied.size, 1);
+  assert.deepEqual(f.journal.pending(), []);
+  assert.deepEqual(f.journal.counts(), { queued: 0, rejected: 0 });
+  assert.equal(f.health.some((meta) => meta.localAuditError === true), true);
+});
+
 test('an existing journal without output tracking is upgraded in place', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'edge-journal-upgrade-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -359,6 +402,19 @@ test('clock skew is reported to the API even when the snapshot cannot be install
   await f.controller.poll();
   f.clockOffset(60_001);
   await assert.rejects(() => f.controller.poll(), /clock differs from cloud/);
+  assert.deepEqual(f.cache.load()?.credentials, []);
+  assert.equal(f.health.at(-1)?.clockError, true);
+});
+
+test('clock skew does not block replay of queued offline events', async (t) => {
+  const f = fixture(t);
+  await f.disconnect();
+  assert.equal((await f.controller.verify(entry, 'PIN', hash('123456'))).decision, 'AUTHORIZED');
+  f.reachable(true);
+  f.clockOffset(60_001);
+  await assert.rejects(() => f.controller.poll(), /clock differs from cloud/);
+  assert.equal(f.applied.size, 1);
+  assert.deepEqual(f.journal.pending(), []);
   assert.deepEqual(f.cache.load()?.credentials, []);
   assert.equal(f.health.at(-1)?.clockError, true);
 });

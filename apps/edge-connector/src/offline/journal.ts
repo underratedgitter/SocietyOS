@@ -7,6 +7,9 @@ export interface Decision {
   reasonCode: string;
 }
 
+/** How a pending gate output ended: ACKNOWLEDGED opened it, REFUSED definitely did not, UNCONFIRMED is unknown. */
+export type OutputResult = 'ACKNOWLEDGED' | 'REFUSED' | 'UNCONFIRMED';
+
 export interface JournalEvent extends Decision {
   sequence: number;
   accessPointId: string;
@@ -92,12 +95,17 @@ export class OfflineJournal {
     });
   }
 
-  finishOutput(sequence: number, acknowledged: boolean): void {
-    if (acknowledged) {
+  finishOutput(sequence: number, result: OutputResult): void {
+    if (result === 'ACKNOWLEDGED') {
       this.db.prepare('UPDATE event SET awaiting_output = 0 WHERE sequence = ?').run(sequence);
-    } else {
+    } else if (result === 'REFUSED') {
       this.db.prepare(`UPDATE event SET awaiting_output = 0, consumed_pass = NULL,
         payload = json_set(payload, '$.decision', 'DENIED', '$.reasonCode', 'OFFLINE_OUTPUT_FAILED')
+        WHERE sequence = ?`).run(sequence);
+    } else {
+      // The gate may have opened, so the reservation stays, as after a crash.
+      this.db.prepare(`UPDATE event SET awaiting_output = 0,
+        payload = json_set(payload, '$.reasonCode', 'OFFLINE_OUTPUT_UNCONFIRMED')
         WHERE sequence = ?`).run(sequence);
     }
   }

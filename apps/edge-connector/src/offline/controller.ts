@@ -1,6 +1,6 @@
 import { Logger } from '../log';
 import { DIGEST, LocalPoint, OfflineConfig } from './config';
-import { Decision, JournalEvent, OfflineJournal } from './journal';
+import { Decision, JournalEvent, OfflineJournal, OutputResult } from './journal';
 import { CredentialKind, Snapshot, SnapshotStore, validCredentialHash } from './snapshot';
 
 type CloudState = 'STARTING' | 'ONLINE' | 'OFFLINE';
@@ -15,6 +15,8 @@ export interface OfflineCloud {
 }
 
 export class SnapshotRejected extends Error {}
+/** The actuator definitively did not act (connection refused or an explicit non-2xx reply). Timeouts and other errors are not. */
+export class ActuatorRefused extends Error {}
 
 const denied = (reasonCode: string): Decision => ({ decision: 'DENIED', reasonCode });
 const allowed = (reasonCode: string): Decision => ({ decision: 'AUTHORIZED', reasonCode });
@@ -38,6 +40,7 @@ export class OfflineController {
   private readonly pendingMotions = new Map<string, Promise<void>>();
   private lastWall = Date.now();
   private readonly delivered = new Map<string, Motion>();
+  private readonly unfinished = new Map<number, OutputResult>();
 
   constructor(
     private readonly config: OfflineConfig,
@@ -94,8 +97,10 @@ export class OfflineController {
   async poll(): Promise<void> {
     let snapshot = await this.pull();
     const journal = this.journal;
+    let skewed = false;
     try {
-      this.checkClock(snapshot);
+      skewed = this.clockSkewed(snapshot);
+      if (journal) for (const [sequence, result] of this.unfinished) this.finishOutput(journal, sequence, result, 'unknown');
       const batch = journal?.pending() ?? [];
       if (journal && batch.length > 0) {
         const receipt = await this.cloud.replay(batch);
@@ -107,29 +112,30 @@ export class OfflineController {
         }
         // Keep reservations until the cloud snapshot that includes their use counts is safely on disk.
         snapshot = await this.pull();
-        this.checkClock(snapshot);
-        this.install(snapshot);
+        skewed = this.clockSkewed(snapshot);
+        if (!skewed) this.install(snapshot);
         journal.settle([...sequences].filter((id) => !rejected.has(id)), [...rejected]);
         if (rejected.size) this.log.error('cloud rejected offline events; retained locally', { count: rejected.size });
-      } else {
+      } else if (!skewed) {
         this.install(snapshot);
       }
       if (snapshot.mqttConnected && this.mqttOutageAt !== undefined && !journal?.counts().queued) {
         this.lastOutageMs = Math.max(this.lastOutageMs ?? 0, this.elapsed() - this.mqttOutageAt);
         this.mqttOutageAt = undefined;
       }
+      if (skewed) throw new Error('offline snapshot rejected: controller clock differs from cloud by over 60 seconds');
     } finally {
       await this.reportHealth(snapshot.serverTime);
     }
   }
 
-  private checkClock(snapshot: Snapshot): void {
-    if (Math.abs(Date.now() - Date.parse(snapshot.serverTime)) > 60_000) {
-      this.clockError = true;
-      this.snapshot = null;
-      this.cache.save(null);
-      throw new Error('offline snapshot rejected: controller clock differs from cloud by over 60 seconds');
-    }
+  /** A skewed clock disables cached admission but must not block replay, so the caller raises the error afterwards. */
+  private clockSkewed(snapshot: Snapshot): boolean {
+    if (Math.abs(Date.now() - Date.parse(snapshot.serverTime)) <= 60_000) return false;
+    this.clockError = true;
+    this.snapshot = null;
+    this.cache.save(null);
+    return true;
   }
 
   private async reportHealth(serverTime: string): Promise<void> {
@@ -227,23 +233,30 @@ export class OfflineController {
       if (!failSafe) return denied('OFFLINE_JOURNAL_UNAVAILABLE');
     }
     if (decision.decision === 'AUTHORIZED') {
-      let acknowledged = false;
+      let result: OutputResult = 'UNCONFIRMED';
       try {
         await this.sendMotion(id, this.held && failSafe ? 'HOLD_OPEN' : 'OPEN');
-        acknowledged = true;
+        result = 'ACKNOWLEDGED';
+      } catch (error) {
+        if (error instanceof Error && error.cause instanceof ActuatorRefused) result = 'REFUSED';
+        throw error;
       } finally {
-        if (journal && outputSequence !== undefined) {
-          try {
-            journal.finishOutput(outputSequence, acknowledged);
-          } catch (error) {
-            this.auditError = true;
-            this.log.error('offline output result could not be saved', { accessPointId: id });
-            if (!failSafe && acknowledged) throw error;
-          }
-        }
+        if (journal && outputSequence !== undefined) this.finishOutput(journal, outputSequence, result, id);
       }
     }
     return decision;
+  }
+
+  private finishOutput(journal: OfflineJournal, sequence: number, result: OutputResult, accessPointId: string): void {
+    try {
+      journal.finishOutput(sequence, result);
+      this.unfinished.delete(sequence);
+    } catch {
+      // The row stays held out of replay until a later poll can save the result.
+      this.unfinished.set(sequence, result);
+      this.auditError = true;
+      this.log.error('offline output result could not be saved', { accessPointId });
+    }
   }
 
   async emergency(held: boolean): Promise<void> {
@@ -284,11 +297,11 @@ export class OfflineController {
     this.pendingMotions.set(id, next);
     try {
       await next;
-    } catch {
+    } catch (error) {
       if (command !== 'OPEN') this.delivered.delete(id);
       this.outputError = true;
       this.log.error('local gate output not acknowledged', { accessPointId: id, command });
-      throw new Error('local gate output not acknowledged');
+      throw new Error('local gate output not acknowledged', { cause: error });
     } finally {
       if (this.pendingMotions.get(id) === next) this.pendingMotions.delete(id);
     }
