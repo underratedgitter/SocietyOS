@@ -16,7 +16,9 @@ import { retentionCutoffs, TOMBSTONE } from '../privacy/privacy-policy';
 export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MaintenanceService.name);
   private timer: NodeJS.Timeout | null = null;
-  private running = false;
+  /** The pass in progress, and at most one queued pass for callers that arrived during it. */
+  private current: Promise<void> | null = null;
+  private next: Promise<void> | null = null;
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -30,14 +32,29 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
     if (this.timer) clearInterval(this.timer);
   }
 
-  /** Expiry and retention span every society, so the sweep runs as an RLS bypass. */
+  /**
+   * Passes never overlap. A call during a pass resolves after a fresh pass that starts once the
+   * current one ends, so it covers rows written after that pass began; concurrent callers share it.
+   */
   sweep(): Promise<void> {
-    return runWithRlsBypass('MAINTENANCE_SWEEP', () => this.sweepAllSocieties());
+    if (!this.current) return this.start();
+    this.next ??= this.current.then(() => {
+      this.next = null;
+      return this.start();
+    });
+    return this.next;
+  }
+
+  /** Expiry and retention span every society, so the sweep runs as an RLS bypass. */
+  private start(): Promise<void> {
+    const pass = runWithRlsBypass('MAINTENANCE_SWEEP', () => this.sweepAllSocieties()).finally(() => {
+      if (this.current === pass) this.current = null;
+    });
+    this.current = pass;
+    return pass;
   }
 
   private async sweepAllSocieties(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
     try {
       const now = new Date();
       const expiredCommands = await this.prisma.gateCommand.updateMany({
@@ -211,8 +228,6 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
           AND (payload ? 'pin' OR payload ? 'passUrl')`;
     } catch (error) {
       this.logger.warn(`Maintenance sweep failed: ${String(error)}`);
-    } finally {
-      this.running = false;
     }
   }
 }
