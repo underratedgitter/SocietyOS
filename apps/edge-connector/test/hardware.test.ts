@@ -6,12 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createLogger } from '../src/log';
-import { parseOfflineConfig } from '../src/offline/config';
+import { type OfflineConfig, parseOfflineConfig } from '../src/offline/config';
 import { Contact } from '../src/offline/hardware/contacts';
 import { createHardwareIo } from '../src/offline/hardware/io';
-import { type Actuator, OfflineController } from '../src/offline/controller';
+import { type Actuator, OfflineController, ReleaseBlocked } from '../src/offline/controller';
 import { OfflineJournal } from '../src/offline/journal';
 import { SnapshotStore } from '../src/offline/snapshot';
+import { runSources } from '../src/runner';
 
 const entry = 'a0000000-0000-4000-8000-000000000001';
 const exit = 'a0000000-0000-4000-8000-000000000002';
@@ -49,16 +50,65 @@ test('validates local hardware config, defaults entry release off, and retains t
   assert.equal(mixed.actuatorPort, 9002);
 });
 
-test('a loop stall does not reset the debounce of a still-asserted contact', async (t) => {
+async function discreteInputs(t: TestContext, values: Map<number, boolean>, lost = new Set<number>()): Promise<number> {
   const server = createServer((socket) => {
     socket.on('data', (packet: Buffer) => {
       if (packet.length < 12) return;
-      const reply = Buffer.concat([packet.subarray(0, 8), Buffer.from([1, 1])]);
+      const address = packet.readUInt16BE(8);
+      if (lost.has(address)) { socket.end(); return; }
+      const reply = Buffer.concat([packet.subarray(0, 8), Buffer.from([1, Number(values.get(address))])]);
       reply.writeUInt16BE(4, 4);
       socket.end(reply);
     });
   });
-  const port = await listen(server, t);
+  return listen(server, t);
+}
+
+async function modbusCoil(t: TestContext, hang = false): Promise<{ port: number; writes: { on: boolean; at: number }[] }> {
+  const writes: { on: boolean; at: number }[] = [];
+  const server = createServer((socket) => {
+    socket.on('data', (packet: Buffer) => {
+      if (packet.length < 12 || hang) return;
+      writes.push({ on: packet.readUInt16BE(10) === 0xff00, at: performance.now() });
+      socket.end(packet);
+    });
+  });
+  return { port: await listen(server, t), writes };
+}
+
+async function httpRelay(t: TestContext): Promise<{ url: string; states: boolean[]; reject: boolean }> {
+  const board = { url: '', states: [] as boolean[], reject: false };
+  const server = createHttpServer((request, response) => {
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', (chunk: string) => { body += chunk; });
+    request.on('end', () => {
+      if (board.reject) { response.writeHead(500).end(); return; }
+      board.states.push((JSON.parse(body) as { on: boolean }).on);
+      response.writeHead(200).end('OK');
+    });
+  });
+  board.url = `http://127.0.0.1:${await listen(server, t)}/relay`;
+  return board;
+}
+
+function controllerFor(t: TestContext, cfg: OfflineConfig, io: ReturnType<typeof createHardwareIo>, now: () => number) {
+  const dir = mkdtempSync(join(tmpdir(), 'edge-hardware-'));
+  const journal = new OfflineJournal(join(dir, 'journal.sqlite'), cfg.deviceId);
+  t.after(() => { journal.close(); rmSync(dir, { recursive: true, force: true }); });
+  const cache = new SnapshotStore(join(dir, 'snapshot'), cfg.deviceToken, cfg.deviceId);
+  return new OfflineController(cfg, {
+    snapshot: async () => assert.fail('no cloud request expected'),
+    replay: async () => assert.fail('no cloud replay expected'),
+    health: async () => assert.fail('no cloud health expected'),
+  }, cache, journal, io.actuate, log, now, io.canResetEmergency);
+}
+
+const abort = new AbortController().signal;
+const fireContact = (port: number) => ({ host: '127.0.0.1', port, unitId: 1, address: 1, debounceMs: 0, failSafeOnLoss: true });
+
+test('a loop stall does not reset the debounce of a still-asserted contact', async (t) => {
+  const port = await discreteInputs(t, new Map([[1, true]]));
   let now = 0;
   const contact = new Contact({ host: '127.0.0.1', port, unitId: 7, address: 1, activeHigh: true, debounceMs: 150 }, () => now, log, 'fire alarm');
   await contact.poll();
@@ -291,4 +341,109 @@ test('Modbus TCP bench: pulse, latched hold, obstruction, debounced contacts and
   await pollIgnoringLoss(0);
   await pollIgnoringLoss(30);
   assert.equal(ignoreLoss.canResetEmergency(), true);
+});
+
+test('a failed fire hold is latched and retried by restoreEgress instead of re-run on every poll', async (t) => {
+  const board = await httpRelay(t);
+  board.reject = true;
+  const cfg = parseOfflineConfig({ ...rawConfig, fireInput: fireContact(await discreteInputs(t, new Map([[1, true]]))),
+    accessPoints: [{ id: exit, direction: 'EXIT', relay: { type: 'HTTP', url: board.url, pulseMs: 50 } }] }, env);
+  let now = 0;
+  const io = createHardwareIo(cfg, noLoopback, log, () => now);
+  const controller = controllerFor(t, cfg, io, () => now);
+  let alarms = 0;
+  const [fireSource] = io.sources({
+    async emergency(held: boolean) { alarms++; await controller.emergency(held); },
+    verify: async () => assert.fail('no exit request expected'),
+  });
+  assert.equal(fireSource?.name, 'offline-fire-input');
+  for (let i = 0; i < 5; i++) {
+    now += 100;
+    await fireSource?.tick(abort);
+  }
+  assert.equal(alarms, 1);
+  assert.deepEqual(board.states, []);
+  board.reject = false;
+  await controller.restoreEgress(io.canRelease);
+  assert.deepEqual(board.states, [true]);
+});
+
+test('an opted-in entry relay stays held and cannot close while the fire input blocks it', async (t) => {
+  const board = await httpRelay(t);
+  const contacts = new Map([[1, true]]);
+  const cfg = parseOfflineConfig({ ...rawConfig, fireInput: fireContact(await discreteInputs(t, contacts)),
+    accessPoints: [{ id: entry, direction: 'ENTRY', releaseOnFireAlarm: true, relay: { type: 'HTTP', url: board.url, pulseMs: 50 } }] }, env);
+  let now = 0;
+  const io = createHardwareIo(cfg, noLoopback, log, () => now);
+  const controller = controllerFor(t, cfg, io, () => now);
+  const [fireSource] = io.sources({ emergency: (held) => controller.emergency(held), verify: async () => undefined });
+  await fireSource?.tick(abort);
+  assert.deepEqual(board.states, [true]);
+  assert.equal(io.canRelease(entry), false);
+  await io.actuate(entry, 'OPEN');
+  await assert.rejects(io.actuate(entry, 'RELEASE_HOLD'), ReleaseBlocked);
+  now += 1_000;
+  await io.tickOutputs();
+  assert.deepEqual(board.states, [true], 'neither a pulse nor a tick de-energizes a held relay during fire');
+  await assert.rejects(controller.emergency(false), /fire input must be clear/);
+  contacts.set(1, false);
+  await fireSource?.tick(abort);
+  await controller.emergency(false);
+  assert.deepEqual(board.states, [true, false]);
+});
+
+test('the loopback fallback rejects RELEASE_HOLD while fire blocks, and passes it through once clear', async (t) => {
+  const contacts = new Map([[1, true]]);
+  const cfg = parseOfflineConfig({ ...rawConfig, actuatorPort: 9002, fireInput: fireContact(await discreteInputs(t, contacts)),
+    accessPoints: [{ id: entry, direction: 'ENTRY' }] }, env);
+  const calls: unknown[][] = [];
+  const io = createHardwareIo(cfg, async (...args) => { calls.push(args); }, log, () => 0);
+  const [fireSource] = io.sources({ emergency: async () => undefined, verify: async () => undefined });
+  await fireSource?.tick(abort);
+  await assert.rejects(io.actuate(entry, 'RELEASE_HOLD'), ReleaseBlocked);
+  assert.deepEqual(calls, []);
+  await io.actuate(entry, 'OPEN');
+  assert.deepEqual(calls, [[entry, 'OPEN']]);
+  contacts.set(1, false);
+  await fireSource?.tick(abort);
+  await io.actuate(entry, 'RELEASE_HOLD');
+  assert.deepEqual(calls, [[entry, 'OPEN'], [entry, 'RELEASE_HOLD']]);
+});
+
+test('only a non-emergency relay is driven off at startup', async (t) => {
+  const [entryBoard, exitBoard] = [await httpRelay(t), await httpRelay(t)];
+  const cfg = parseOfflineConfig({ ...rawConfig, accessPoints: [
+    { id: entry, direction: 'ENTRY', relay: { type: 'HTTP', url: entryBoard.url, pulseMs: 50 } },
+    { id: exit, direction: 'EXIT', relay: { type: 'HTTP', url: exitBoard.url, pulseMs: 50 } },
+  ] }, env);
+  const io = createHardwareIo(cfg, noLoopback, log, () => 0);
+  await io.tickOutputs();
+  await io.tickOutputs();
+  assert.deepEqual(entryBoard.states, [false], 'the entry relay starts de-energized, once');
+  assert.deepEqual(exitBoard.states, [], 'the exit relay is left to the emergency state');
+});
+
+test('a hung relay does not delay another relay closing its pulse', async (t) => {
+  const stuck = await modbusCoil(t, true);
+  const healthy = await modbusCoil(t);
+  const relay = (port: number, coil: number) => ({ type: 'MODBUS_TCP', host: '127.0.0.1', port, unitId: 7, coil, pulseMs: 50 });
+  const cfg = parseOfflineConfig({ ...rawConfig, accessPoints: [
+    { id: entry, direction: 'ENTRY', relay: relay(stuck.port, 1) },
+    { id: exit, direction: 'EXIT', relay: relay(healthy.port, 2) },
+  ] }, env);
+  const io = createHardwareIo(cfg, noLoopback, log);
+  const stop = new AbortController();
+  const running = runSources(io.sources({ emergency: async () => undefined, verify: async () => undefined }), stop.signal, log);
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const opened = performance.now();
+    await io.actuate(exit, 'OPEN');
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const closed = healthy.writes.find((write) => !write.on);
+    assert(closed, 'the healthy relay was closed');
+    assert(closed.at - opened < 250, `closed ${Math.round(closed.at - opened)} ms after opening`);
+  } finally {
+    stop.abort();
+    await running;
+  }
 });

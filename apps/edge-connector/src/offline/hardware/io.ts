@@ -47,11 +47,13 @@ export function createHardwareIo(config: OfflineConfig, fallback: Actuator, log:
     const alarm = fire.active() || (fireConfig.failSafeOnLoss && !fire.available());
     if (fire.clear()) notifiedFire = false;
     if (!alarm || notifiedFire) return;
+    // The controller latches the hold before it actuates, so a failed output is retried by
+    // restoreEgress. Latching here keeps one alarm from re-running every poll.
+    notifiedFire = true;
     try {
       await input.emergency(true);
-      notifiedFire = true;
     } catch {
-      log.error('fire input hold was not fully acknowledged');
+      log.error('fire input hold was not fully acknowledged; restoreEgress will retry');
     }
   }
 
@@ -70,11 +72,13 @@ export function createHardwareIo(config: OfflineConfig, fallback: Actuator, log:
     }));
   }
 
+  async function tickRelay(id: string, relay: Relay, shuttingDown = false): Promise<void> {
+    try { await relay.tick(shuttingDown); }
+    catch { log.error('hardware relay close not acknowledged', { accessPointId: id }); }
+  }
+
   async function tickOutputs(shuttingDown = false): Promise<void> {
-    await Promise.all(Array.from(relays, async ([id, relay]) => {
-      try { await relay.tick(shuttingDown); }
-      catch { log.error('hardware relay close not acknowledged', { accessPointId: id }); }
-    }));
+    await Promise.all(Array.from(relays, ([id, relay]) => tickRelay(id, relay, shuttingDown)));
   }
 
   return {
@@ -89,7 +93,8 @@ export function createHardwareIo(config: OfflineConfig, fallback: Actuator, log:
       if (fire) add('offline-fire-input', INPUT_POLL_MS, () => pollFire(controller));
       if (obstructions.length) add('offline-obstruction-input', INPUT_POLL_MS, pollObstructions);
       if (exits.length) add('offline-exit-input', INPUT_POLL_MS, () => pollExitRequests(controller));
-      if (relays.size) add('offline-hardware-output', OUTPUT_TICK_MS, () => tickOutputs());
+      // One loop per relay, so a hung relay cannot delay another relay's pulse close.
+      for (const [id, relay] of relays) add(`offline-hardware-output-${id}`, OUTPUT_TICK_MS, () => tickRelay(id, relay));
       return sources;
     },
   };
