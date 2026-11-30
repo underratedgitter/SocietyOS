@@ -14,7 +14,7 @@ function json(body: unknown, status = 200) {
   return { status, contentType: 'application/json', body: JSON.stringify(body) };
 }
 
-async function mockGuardSession(page: Page): Promise<void> {
+async function mockGuardSession(page: Page, role: 'GUARD' | 'SOCIETY_ADMIN' = 'GUARD'): Promise<void> {
   await page.route('**/api/v1/auth/me', (route) =>
     route.fulfill(
       json({
@@ -22,7 +22,7 @@ async function mockGuardSession(page: Page): Promise<void> {
         memberships: [
           {
             society: { id: 's1', name: 'Palm Grove', slug: 'palm-grove', timezone: 'Asia/Kolkata' },
-            role: 'GUARD',
+            role,
             status: 'ACTIVE',
           },
         ],
@@ -113,11 +113,104 @@ test('guard opens only the verified gate and sees the manual fallback when its c
   await page.getByRole('button', { name: 'Verify at gate' }).click();
   await open.click();
   await expect(page.getByText(/Open Side gate manually/)).toBeVisible();
+  // A controller that was unavailable before any command was claimed can be retried.
+  await expect(open).toBeEnabled();
   expect(attempts).toEqual([
     { accessPointId: 'gate-2', accessEventId: 'decision-1' },
     { accessPointId: 'gate-2', accessEventId: 'decision-2' },
   ]);
 });
+
+async function mockConsoleApis(page: Page, openGate: (attempt: number) => ReturnType<typeof json> | 'abort', windowMs = 60_000) {
+  await page.route('**/api/v1/societies/s1/overview', (route) => route.fulfill(json({
+    counts: { allowedToday: 0, deniedToday: 0, onlineDevices: 0 }, recentEvents: [], role: 'GUARD',
+  })));
+  await page.route('**/api/v1/societies/s1/access-points', (route) => route.fulfill(json([
+    { id: 'gate-1', name: 'Main gate', type: 'BOOM_BARRIER' },
+  ])));
+  await page.route('**/api/v1/societies/s1/devices', (route) => route.fulfill(json([])));
+  await page.route('**/api/v1/societies/s1/access-events**', (route) => route.fulfill(json([])));
+  await page.route('**/api/v1/societies/s1/gate-commands**', (route) => route.fulfill(json([])));
+  await page.route('**/api/v1/visitor-passes**', (route) => route.fulfill(json({ items: [], nextCursor: null })));
+  await page.route('**/api/v1/access/manual-verify', (route) => route.fulfill(json({
+    decision: 'AUTHORIZED', reasonCode: 'VALID_VISITOR_PASS', accessEventId: 'decision-1',
+    gateOpenExpiresAt: new Date(Date.now() + windowMs).toISOString(),
+  })));
+  let attempts = 0;
+  await page.route('**/api/v1/access/open-gate', async (route) => {
+    attempts += 1;
+    const next = openGate(attempts);
+    if (next === 'abort') await route.abort('failed');
+    else await route.fulfill(next);
+  });
+}
+
+test('guard keeps Open gate after retryable failures and drops it once a command may have been sent', async ({ page }) => {
+  await mockGuardSession(page);
+  const responses = [
+    json({ code: 'CONTROLLER_UNAVAILABLE', message: 'The gate controller is unavailable.' }, 503),
+    json({ code: 'RATE_LIMIT_EXCEEDED', message: 'Too many gate open attempts.' }, 429),
+    'abort' as const,
+    json({ code: 'GATE_COMMAND_DISPATCH_FAILED', message: 'The gate command could not be delivered.' }, 502),
+  ];
+  await mockConsoleApis(page, (attempt) => responses[attempt - 1]);
+
+  await page.goto('/guard');
+  await page.getByLabel('Six-digit PIN').fill('123456');
+  await page.getByRole('button', { name: 'Verify at gate' }).click();
+  const open = page.getByRole('button', { name: 'Open gate', exact: true });
+  for (const message of [/unavailable/i, /Too many/i, /Cannot reach/i]) {
+    await open.click();
+    await expect(page.getByRole('alert').filter({ hasText: message })).toBeVisible();
+    await expect(open).toBeEnabled();
+  }
+  await open.click();
+  await expect(page.getByRole('alert').filter({ hasText: /manually/i })).toBeVisible();
+  await expect(open).toHaveCount(0);
+});
+
+test('guard loses Open gate when the window ends even after a retryable failure', async ({ page }) => {
+  await mockGuardSession(page);
+  await mockConsoleApis(page, () => json({ code: 'CONTROLLER_UNAVAILABLE', message: 'The gate controller is unavailable.' }, 503), 2_500);
+
+  await page.goto('/guard');
+  await page.getByLabel('Six-digit PIN').fill('123456');
+  await page.getByRole('button', { name: 'Verify at gate' }).click();
+  const open = page.getByRole('button', { name: 'Open gate', exact: true });
+  await open.click();
+  await expect(open).toBeEnabled();
+  await expect(page.getByText('The gate open window expired.')).toBeVisible();
+  await expect(open).toHaveCount(0);
+});
+
+for (const role of ['GUARD', 'SOCIETY_ADMIN'] as const) {
+  test(`kiosk does not animate or claim an opened gate after verification (${role})`, async ({ page }) => {
+    await mockGuardSession(page, role);
+    await mockConsoleApis(page, () => json({ commandId: 'command-1', status: 'ISSUED' }));
+    await page.route('**/api/v1/access/manual-verify', (route) => route.fulfill(json({
+      decision: 'AUTHORIZED', reasonCode: 'VALID_VISITOR_PASS', accessEventId: 'decision-1',
+      ...(role === 'GUARD' ? { gateOpenExpiresAt: new Date(Date.now() + 60_000).toISOString() } : {}),
+    })));
+
+    await page.goto('/kiosk');
+    const keypad = page.locator('.keypad .key');
+    for (let index = 0; index < 6; index += 1) await keypad.nth(0).click();
+    await page.getByRole('button', { name: 'Verify PIN' }).click();
+
+    await expect(page.getByText('Entry Allowed')).toBeVisible();
+    await expect(page.getByText(/Verified — waiting for guard to open/)).toBeVisible();
+    await expect(page.getByText(/Gate opened/)).toHaveCount(0);
+    await expect(page.locator('.barrier-arm-pivot')).toHaveClass(/closed/);
+    const open = page.getByRole('button', { name: 'Open gate', exact: true });
+    if (role === 'SOCIETY_ADMIN') {
+      await expect(open).toHaveCount(0);
+      return;
+    }
+    await open.click();
+    await expect(page.getByText(/Command sent to Main gate/)).toBeVisible();
+    await expect(page.locator('.barrier-arm-pivot')).not.toHaveClass(/closed/);
+  });
+}
 
 test('resident registration does not submit the previous society flat when the new flat list fails to load', async ({ page }) => {
   await page.route('**/api/v1/public/societies', (route) =>

@@ -15,7 +15,7 @@ import {
   ShieldCheck,
   Ticket,
 } from 'lucide-react';
-import { ApiError, apiRequest } from '@/lib/api';
+import { apiRequest } from '@/lib/api';
 import { fetchAllPasses } from '@/lib/passes';
 import type {
   AccessEvent,
@@ -47,6 +47,7 @@ import {
   Toast,
   errorMessage,
 } from '@/components/ui';
+import { GateOpenAction } from '@/components/gate-open-action';
 import { GateVisualizer, type VisualGateState } from '@/components/gate-visualizer';
 import { playAuthorizedChime, playDeniedBuzzer, playEmergencyPulse } from '@/lib/sound';
 
@@ -559,10 +560,6 @@ function ConsoleTab({
   );
 }
 
-type GateOpenState =
-  | { kind: 'sending' }
-  | { kind: 'finished'; message: string; error?: boolean };
-
 function VerifyPanel({
   accessPoints,
   canOpenGate,
@@ -580,9 +577,7 @@ function VerifyPanel({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [result, setResult] = useState<(VerifyResponse & { accessPointId: string }) | null>(null);
-  const [gateOpenState, setGateOpenState] = useState<GateOpenState | null>(null);
   const verifiedGate = accessPoints.find((gate) => gate.id === result?.accessPointId);
-  const opening = gateOpenState?.kind === 'sending';
 
   useEffect(() => {
     if (!accessPoints.length) return;
@@ -591,19 +586,10 @@ function VerifyPanel({
     }
   }, [accessPoints, accessPointId]);
 
-  useEffect(() => {
-    if (!canOpenGate || !result?.gateOpenExpiresAt || gateOpenState) return;
-    const timer = window.setTimeout(() => {
-      setGateOpenState({ kind: 'finished', message: 'The gate open window expired.' });
-    }, Math.max(0, Date.parse(result.gateOpenExpiresAt) - Date.now()));
-    return () => window.clearTimeout(timer);
-  }, [canOpenGate, result, gateOpenState]);
-
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError('');
     setResult(null);
-    setGateOpenState(null);
     if (!accessPointId) return setError('Select a gate.');
     if (credential.trim().length < 4) return setError('Enter the visitor credential.');
     setSubmitting(true);
@@ -633,24 +619,6 @@ function VerifyPanel({
     }
   }
 
-  async function openGate() {
-    if (!canOpenGate || !result || !verifiedGate || result.decision !== 'AUTHORIZED' || !result.gateOpenExpiresAt || gateOpenState) return;
-    setGateOpenState({ kind: 'sending' });
-    try {
-      await apiRequest('/api/v1/access/open-gate', {
-        method: 'POST',
-        body: JSON.stringify({ accessPointId: verifiedGate.id, accessEventId: result.accessEventId }),
-      });
-      setGateOpenState({ kind: 'finished', message: `Command sent to ${verifiedGate.name}. Check Gate commands for controller status.` });
-      onVerified();
-    } catch (caught) {
-      const message = caught instanceof ApiError && caught.code === 'CONTROLLER_UNAVAILABLE'
-        ? `Controller unavailable. Open ${verifiedGate.name} manually.`
-        : errorMessage(caught);
-      setGateOpenState({ kind: 'finished', message, error: true });
-    }
-  }
-
   return (
     <div className="panel">
       <div className="panel-head">
@@ -677,13 +645,14 @@ function VerifyPanel({
                   </div>
                 </div>
               </div>
-              {canOpenGate && result.decision === 'AUTHORIZED' && result.gateOpenExpiresAt && verifiedGate && gateOpenState?.kind !== 'finished' ? (
-                <button className="btn btn-primary" type="button" onClick={openGate} disabled={opening}>
-                  {opening ? 'Sending…' : 'Open gate'}
-                </button>
-              ) : null}
-              {gateOpenState?.kind === 'finished' ? (
-                <p className="small" role={gateOpenState.error ? 'alert' : 'status'}>{gateOpenState.message}</p>
+              {canOpenGate && result.decision === 'AUTHORIZED' && result.gateOpenExpiresAt && verifiedGate ? (
+                <GateOpenAction
+                  key={result.accessEventId}
+                  gate={verifiedGate}
+                  accessEventId={result.accessEventId}
+                  expiresAt={result.gateOpenExpiresAt}
+                  onOpened={onVerified}
+                />
               ) : null}
             </div>
           ) : null}
@@ -697,9 +666,8 @@ function VerifyPanel({
                 onChange={(event) => {
                   setAccessPointId(event.target.value);
                   setResult(null);
-                  setGateOpenState(null);
                 }}
-                disabled={submitting || opening}
+                disabled={submitting}
                 required
               >
                 {accessPoints.map((gate) => (
@@ -766,7 +734,7 @@ function VerifyPanel({
             <a className="btn" href="/kiosk">
               <Fingerprint size={14} /> Kiosk mode
             </a>
-            <button className="btn btn-primary" type="submit" disabled={submitting || opening || !accessPoints.length}>
+            <button className="btn btn-primary" type="submit" disabled={submitting || !accessPoints.length}>
               <ShieldCheck size={14} /> {submitting ? 'Checking…' : 'Verify at gate'}
             </button>
           </div>
