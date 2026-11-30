@@ -10,10 +10,15 @@ import { COMMAND_EXPIRY_SECONDS } from './access-engine.service';
 export const GUARD_GATE_OPEN_ACTION = 'GUARD_GATE_OPEN';
 const CONTROLLER_STALE_MS = 120_000;
 const CLAIM_RETENTION_MS = 600_000;
+const CLOCK_SKEW_MS = 5_000;
 const ENDPOINT = 'access.open-gate';
 
 function controllerUnavailable() {
   return new AppException('CONTROLLER_UNAVAILABLE', 'The gate controller is unavailable. Open the gate manually.', HttpStatus.SERVICE_UNAVAILABLE);
+}
+
+function dispatchFailed() {
+  return new AppException('GATE_COMMAND_DISPATCH_FAILED', 'The gate command could not be delivered. Open the gate manually.', HttpStatus.BAD_GATEWAY);
 }
 
 function alreadyUsed() {
@@ -42,7 +47,7 @@ export class GuardGateOpenService {
       const windowMs = getEnv().guardGateOpenWindowSeconds * 1000;
       const checkFresh = () => {
         const now = Date.now();
-        if (decision.requestedAt.getTime() > now || now - decision.requestedAt.getTime() >= windowMs) {
+        if (decision.requestedAt.getTime() > now + CLOCK_SKEW_MS || now - decision.requestedAt.getTime() >= windowMs) {
           throw AppException.conflict('GATE_OPEN_EXPIRED', 'The open window for this verification has expired.');
         }
         return new Date(now);
@@ -107,7 +112,7 @@ export class GuardGateOpenService {
         where: { id: command.id, status: 'ISSUED' }, data: { status: 'EXPIRED' },
       });
       gateCommandOutcomes.labels('failed').inc(expired.count);
-      throw controllerUnavailable();
+      throw dispatchFailed();
     }
     return { commandId: command.id, status: command.status };
   }

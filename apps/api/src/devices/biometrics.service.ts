@@ -1,7 +1,7 @@
 import { gateCommandOutcomes } from '../common/metrics';
 import * as crypto from 'crypto';
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { MembershipRole, Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { AuditService } from '../common/audit.service';
 import { AppException } from '../common/app.exception';
@@ -29,7 +29,7 @@ export interface BiometricVerifyDto {
 
 export type BiometricVerifyOrigin =
   | { deviceId: string; requestId: string; actorUserId?: never }
-  | { actorUserId: string; requestId: string; deviceId?: never };
+  | { actorUserId: string; actorRole?: MembershipRole; requestId: string; deviceId?: never };
 
 @Injectable()
 export class BiometricsService implements OnModuleInit {
@@ -426,7 +426,7 @@ export class BiometricsService implements OnModuleInit {
         flatNumber: resident.flatMemberships[0].flat.flatNumber,
       },
       gateCommand,
-      ...(origin?.actorUserId ? {
+      ...(origin?.actorUserId && origin.actorRole === 'GUARD' ? {
         gateOpenExpiresAt: new Date(requestedAt.getTime() + getEnv().guardGateOpenWindowSeconds * 1000).toISOString(),
       } : {}),
     };

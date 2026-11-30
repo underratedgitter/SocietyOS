@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as crypto from 'crypto';
-import { CredentialType, Prisma } from '@prisma/client';
+import { CredentialType, MembershipRole, Prisma } from '@prisma/client';
 import { accessDecisions, gateCommandOutcomes } from '../common/metrics';
 import { AppException } from '../common/app.exception';
 import { PrismaService } from '../common/prisma.service';
@@ -21,6 +21,7 @@ export interface VerifyContext {
   deviceId?: string;
   deviceUid?: string;
   actorUserId?: string;
+  actorRole?: MembershipRole;
 }
 
 export interface VerifyResponse {
@@ -140,7 +141,7 @@ export class AccessEngineService {
         ctx.source === 'DEVICE' && ctx.deviceId
           ? { deviceId: ctx.deviceId, requestId: ctx.requestId }
           : ctx.source === 'GUARD_CONSOLE' && ctx.actorUserId
-            ? { actorUserId: ctx.actorUserId, requestId: ctx.requestId }
+            ? { actorUserId: ctx.actorUserId, actorRole: ctx.actorRole, requestId: ctx.requestId }
             : undefined,
       );
       const bioResponse: VerifyResponse = {
@@ -228,7 +229,7 @@ export class AccessEngineService {
       ...(ctx.source === 'DEVICE'
         ? { commandId: outcome.commandId, expiresAt: outcome.expiresAt.toISOString() }
         : {}),
-      ...(ctx.source === 'GUARD_CONSOLE' && ctx.actorUserId
+      ...(ctx.source === 'GUARD_CONSOLE' && ctx.actorUserId && ctx.actorRole === 'GUARD'
         ? { gateOpenExpiresAt: outcome.expiresAt.toISOString() }
         : {}),
     };

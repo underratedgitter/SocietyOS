@@ -1,6 +1,6 @@
 import {
   ArgumentsHost, BadRequestException, Body, CanActivate, Catch, Controller, ExecutionContext,
-  HttpCode, Injectable, Post, Req, UseFilters, UseGuards,
+  HttpCode, HttpException, HttpStatus, Injectable, Logger, Post, Req, UseFilters, UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { IsUUID } from 'class-validator';
@@ -50,7 +50,12 @@ export class GuardGateOpenGuard implements CanActivate {
 
 @Catch()
 export class GuardGateOpenFilter extends HttpExceptionFilter {
-  constructor(private readonly audit: AuditService) {
+  private readonly attemptLogger = new Logger(GuardGateOpenFilter.name);
+
+  constructor(
+    private readonly audit: AuditService,
+    private readonly prisma: PrismaService,
+  ) {
     super(true);
   }
 
@@ -62,8 +67,19 @@ export class GuardGateOpenFilter extends HttpExceptionFilter {
     const accessPointId = 'accessPointId' in submitted && isRlsUuid(submitted.accessPointId) ? submitted.accessPointId : undefined;
     const outcome = exception instanceof AppException ? exception.code
       : exception instanceof BadRequestException ? 'VALIDATION_FAILED' : 'INTERNAL_ERROR';
+    // Attempts that never reached an authorization decision belong to no tenant: log them rather
+    // than letting an anonymous caller or a flood fill a society's audit trail.
+    const status = exception instanceof HttpException ? exception.getStatus() : undefined;
+    if (status === HttpStatus.UNAUTHORIZED || status === HttpStatus.TOO_MANY_REQUESTS) {
+      this.attemptLogger.warn(`Guard gate open refused (${outcome}) for ${request.user ? `user ${request.user.sub}` : `ip ${request.ip ?? 'unknown'}`}`);
+      return super.catch(exception, host);
+    }
+    // A failed authorization has no membership; attribute it to the access point's society so
+    // that society's administrators see the probe.
+    const societyId = request.membership?.societyId
+      ?? (request.user && accessPointId ? await this.societyOf(accessPointId) : undefined);
     const record = () => this.audit.record({
-      societyId: request.membership?.societyId,
+      societyId,
       actorUserId: request.user?.sub,
       actorRole: request.membership?.role,
       action: GUARD_GATE_OPEN_ACTION,
@@ -74,6 +90,13 @@ export class GuardGateOpenFilter extends HttpExceptionFilter {
     if (request.membership) await record();
     else await runWithRlsBypass('GUARD_GATE_OPEN_AUDIT', record);
     super.catch(exception, host);
+  }
+
+  private async societyOf(accessPointId: string): Promise<string | undefined> {
+    const accessPoint = await runWithRlsBypass('TENANT_RESOLVE', () => this.prisma.accessPoint.findUnique({
+      where: { id: accessPointId }, select: { societyId: true },
+    }));
+    return accessPoint?.societyId;
   }
 }
 

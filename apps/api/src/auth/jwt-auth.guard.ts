@@ -7,7 +7,7 @@ import { parseCookies } from '../common/crypto.util';
 import { runWithRlsBypass, setRequestUserId } from '../common/rls-context';
 import { getEnv } from '../config';
 import { ACCESS_COOKIE } from './auth.constants';
-import { DeviceProtocol } from '@prisma/client';
+import { DeviceProtocol, MembershipRole } from '@prisma/client';
 import { requiresMfa, verifiedEnrollment } from './mfa-policy';
 
 export interface JwtUser {
@@ -23,7 +23,7 @@ export interface AuthedRequest extends Request {
   authSource?: 'bearer' | 'cookie';
   authMfaEnrollmentId?: string;
   authSessionId?: string;
-  membership?: { societyId: string; role: string };
+  membership?: { societyId: string; role: MembershipRole };
   flat?: { id: string; societyId: string };
   device?: { id: string; deviceUid: string; societyId: string; name: string; protocol: DeviceProtocol };
 }

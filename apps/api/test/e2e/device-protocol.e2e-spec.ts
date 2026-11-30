@@ -289,6 +289,87 @@ describeWithBroker('MQTT signed command protocol (integration)', () => {
     expect(await prisma.gateCommand.count({ where: { deviceId } })).toBe(before);
   });
 
+  const DEMO_BIOMETRIC_HASH = '6988d91038b8bdf0c0c39ee90cff9457c5beeb8d6d24c5a1ae01f0b81aeb7772';
+
+  it('records a society biometric verification without actuating and exposes the open window only to guards', async () => {
+    await prisma.device.update({ where: { id: deviceId }, data: { lastSeenAt: new Date() } });
+    const before = await prisma.gateCommand.count({ where: { deviceId } });
+    const verifyUrl = `/api/v1/societies/${societyId}/biometrics/verify`;
+    const body = { accessPointId, type: 'FINGERPRINT', templateHash: DEMO_BIOMETRIC_HASH };
+
+    const asAdmin = await admin.post(verifyUrl).send(body).expect(201);
+    expect(asAdmin.body.decision).toBe('AUTHORIZED');
+    expect(asAdmin.body.gateCommand).toBeUndefined();
+    expect(asAdmin.body.gateOpenExpiresAt).toBeUndefined();
+    const adminManual = await admin.post('/api/v1/access/manual-verify').send({
+      accessPointId, credentialType: 'BIOMETRIC', credential: DEMO_BIOMETRIC_HASH,
+    }).expect(200);
+    expect(adminManual.body.decision).toBe('AUTHORIZED');
+    expect(adminManual.body.gateOpenExpiresAt).toBeUndefined();
+    const adminPass = await createProtocolPass();
+    const adminPassDecision = await admin.post('/api/v1/access/manual-verify').send({
+      accessPointId, credentialType: 'PIN', credential: adminPass.pin,
+    }).expect(200);
+    expect(adminPassDecision.body.decision).toBe('AUTHORIZED');
+    expect(adminPassDecision.body.gateOpenExpiresAt).toBeUndefined();
+
+    const asGuard = await guard.post(verifyUrl).send(body).expect(201);
+    expect(asGuard.body.decision).toBe('AUTHORIZED');
+    expect(asGuard.body.gateCommand).toBeUndefined();
+    expect(Date.parse(asGuard.body.gateOpenExpiresAt)).toBeGreaterThan(Date.now());
+    expect(await prisma.gateCommand.count({ where: { deviceId } })).toBe(before);
+    expect(await prisma.accessEvent.findUniqueOrThrow({ where: { id: asGuard.body.accessEventId } }))
+      .toMatchObject({ source: 'GUARD_CONSOLE', meta: expect.objectContaining({ actorUserId: expect.any(String) }) });
+
+    const commandPromise = nextCommand();
+    void commandPromise.catch(() => undefined);
+    await openGate(guard, asGuard.body.accessEventId).expect(200);
+    await commandPromise;
+    expect(await prisma.gateCommand.count({ where: { deviceId } })).toBe(before + 1);
+  });
+
+  it('still actuates the gate for a biometric scan from the device itself', async () => {
+    await prisma.device.update({ where: { id: deviceId }, data: { lastSeenAt: new Date() } });
+    const before = await prisma.gateCommand.count({ where: { deviceId } });
+    const commandPromise = nextCommand();
+    void commandPromise.catch(() => undefined);
+    const scan = await request(server)
+      .post('/api/v1/access/verify')
+      .set('Authorization', `Bearer ${deviceToken}`)
+      .send({ accessPointId, credentialType: 'BIOMETRIC', credential: DEMO_BIOMETRIC_HASH, requestId: randomUUID() })
+      .expect(200);
+    expect(scan.body.decision).toBe('AUTHORIZED');
+    await commandPromise;
+    expect(await prisma.gateCommand.count({ where: { deviceId } })).toBe(before + 1);
+  });
+
+  it('tolerates a few seconds of clock skew when opening but not a stale future-dated verification', async () => {
+    await prisma.device.update({ where: { id: deviceId }, data: { lastSeenAt: new Date() } });
+    const skewed = await guardVerify((await createProtocolPass()).pin);
+    const stale = await guardVerify((await createProtocolPass()).pin);
+    const before = await prisma.gateCommand.count({ where: { deviceId } });
+
+    let time = jest.spyOn(Date, 'now').mockReturnValue(Date.now() - 10_000);
+    try {
+      const rejected = await openGate(guard, stale.accessEventId).expect(409);
+      expect(rejected.body.code).toBe('GATE_OPEN_EXPIRED');
+    } finally {
+      time.mockRestore();
+    }
+    expect(await prisma.gateCommand.count({ where: { deviceId } })).toBe(before);
+
+    const commandPromise = nextCommand();
+    void commandPromise.catch(() => undefined);
+    time = jest.spyOn(Date, 'now').mockReturnValue(Date.now() - 3_000);
+    try {
+      await openGate(guard, skewed.accessEventId).expect(200);
+    } finally {
+      time.mockRestore();
+    }
+    await commandPromise;
+    expect(await prisma.gateCommand.count({ where: { deviceId } })).toBe(before + 1);
+  });
+
   it('rejects unauthenticated, invalid, unauthorized, expired and rate-limited guard opens', async () => {
     const created = await createProtocolPass();
     const decision = await guardVerify(created.pin);
@@ -321,11 +402,19 @@ describeWithBroker('MQTT signed command protocol (integration)', () => {
     expect(await prisma.gateCommand.count({ where: { deviceId } })).toBe(before);
     const audits = await prisma.auditLog.findMany({ where: { action: 'GUARD_GATE_OPEN', entityId: decision.accessEventId } });
     expect(audits.map((audit) => audit.meta)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ outcome: 'UNAUTHENTICATED' }),
       expect.objectContaining({ outcome: 'VALIDATION_FAILED' }),
       expect.objectContaining({ outcome: 'GATE_OPEN_EXPIRED' }),
-      expect.objectContaining({ outcome: 'RATE_LIMIT_EXCEEDED' }),
     ]));
+    // Unauthenticated and rate-limited attempts are logged, not written to the tenant audit trail.
+    const outcomes = audits.map((audit) => (audit.meta as { outcome: string }).outcome);
+    expect(outcomes).not.toContain('UNAUTHENTICATED');
+    expect(outcomes).not.toContain('RATE_LIMIT_EXCEEDED');
+    // Authenticated authorization failures land in the society that owns the access point.
+    expect(audits.filter((audit) => ['FORBIDDEN_ROLE', 'NOT_A_MEMBER'].includes((audit.meta as { outcome: string }).outcome)))
+      .toEqual([
+        expect.objectContaining({ societyId, meta: expect.objectContaining({ outcome: 'FORBIDDEN_ROLE' }) }),
+        expect.objectContaining({ societyId, meta: expect.objectContaining({ outcome: 'NOT_A_MEMBER' }) }),
+      ]);
   });
 
   it('preserves manual fallback when the controller is unavailable', async () => {
@@ -349,8 +438,9 @@ describeWithBroker('MQTT signed command protocol (integration)', () => {
     const before = await prisma.gateCommand.count({ where: { deviceId } });
     const publisher = jest.spyOn(mqttService, 'publishCommand').mockRejectedValueOnce(new Error('MQTT disconnected'));
     try {
-      const failed = await openGate(guard, decision.accessEventId).expect(503);
-      expect(failed.body.code).toBe('CONTROLLER_UNAVAILABLE');
+      const failed = await openGate(guard, decision.accessEventId).expect(502);
+      expect(failed.body.code).toBe('GATE_COMMAND_DISPATCH_FAILED');
+      expect(failed.body.message).toMatch(/open.*manually/i);
       const retry = await openGate(guard, decision.accessEventId).expect(409);
       expect(retry.body.code).toBe('GATE_OPEN_ALREADY_USED');
     } finally {
