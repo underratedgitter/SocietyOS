@@ -60,7 +60,7 @@ each file read-only under `/run/secrets` in the service that needs it.
 | `infrastructure/docker/secrets/mqtt_tls_key` | Broker's PEM server private key | `600`, UID/GID `1883:1883` for Mosquitto |
 | `infrastructure/docker/secrets/nginx_tls_cert` | Public HTTPS certificate chain in PEM, leaf first | `644` |
 | `infrastructure/docker/secrets/nginx_tls_key` | PEM private key for the public HTTPS certificate | `600`, owned by root |
-| `infrastructure/docker/secrets/alertmanager_webhook_url` | One HTTP(S) [Alertmanager webhook URL](RELEASE.md#monitoring-and-paging) | `600`, UID/GID `65534:65534` for Alertmanager |
+| `infrastructure/docker/secrets/alertmanager_webhook_url` | One HTTPS [Alertmanager webhook URL](RELEASE.md#monitoring-and-paging) | `600`, UID/GID `65534:65534` for Alertmanager |
 | `infrastructure/docker/redis/password` | Redis password on one line | `600` |
 
 File-backed Compose secrets retain the source file's ownership and mode. After
@@ -167,7 +167,8 @@ Configure these outside the secret files.
 | `POSTGRES_USER` / `POSTGRES_DB` | Compose shell environment | Both default to `societyos`. Set custom values before running Compose and match them in `DATABASE_URL` |
 | `NODE_EXTRA_CA_CERTS` | API container environment via a Compose override | For a private MQTT CA, mount the PEM bundle and set this to its container path so Node can load it at startup |
 | `API_INTERNAL_URL` | web image build arg (compose sets `http://api:4000`) | Target of the Next.js `/api/v1` rewrite. Baked in at build time; changing it at runtime has no effect |
-| `NGINX_PUBLIC_HOST` | Compose shell environment | Set to the certificate DNS name without a scheme or port. This is the HTTP redirect target. Defaults to `localhost` |
+| `NGINX_PUBLIC_HOST` | Compose shell environment | Required. Set to the certificate DNS name without a scheme or port. This is the HTTP redirect target. The production preflight rejects an empty or `localhost` value |
+| `NGINX_HTTP_DEVICE_PUSH` | Compose shell environment | `off` (default) or `on`. When `on`, port 80 serves only `/iclock/` and `/api/v1/device-api/push/` over plain HTTP for terminals that cannot use TLS; everything else still redirects. See [Terminate TLS](#4-terminate-tls) |
 | `NGINX_HTTP_BIND` / `NGINX_HTTPS_BIND` | Compose shell environment | Host binds for Nginx, default `0.0.0.0:80` and `0.0.0.0:443` |
 | `NGINX_TLS_CERT_FILE` / `NGINX_TLS_KEY_FILE` | Compose shell environment | Override the host paths for the HTTPS certificate chain and private key |
 | `ALERTMANAGER_WEBHOOK_URL_FILE` / `ALERTMANAGER_EMAIL_CONFIG_FILE` | Compose shell environment | Override the webhook secret path and enable optional [SMTP settings](RELEASE.md#monitoring-and-paging) |
@@ -264,9 +265,12 @@ Set the host variables from sections 1 and 2, install the [HTTPS certificate](#4
 and define [the production alias](RUNBOOK.md). Prepare the host's API and web
 digest override as described in the [release guide](RELEASE.md#deploy-and-roll-back-by-digest).
 
-Validate the production wiring and paging configuration with the same overlays.
-Pass any additional host overlays before the digest file. Continue only after
-preflight succeeds.
+Validate the production wiring, HTTPS host and certificate, and paging
+configuration with the same overlays. Pass any additional host overlays before
+the digest file. The preflight rejects an empty or `localhost` `NGINX_PUBLIC_HOST`,
+an unreadable or mismatched certificate and key, a certificate that does not
+cover the host, and a webhook URL that is not HTTPS. Reading the key may need
+`sudo`. Continue only after preflight succeeds.
 
 ```bash
 sh infrastructure/tests/production-secrets.sh -f /etc/societyos/compose.digest.yml
@@ -336,6 +340,21 @@ enabled. Install the certificate chain and private key at the paths in section 1
 Nginx redirects HTTP to the configured HTTPS hostname with a 308 that preserves
 the path and query. It negotiates TLS 1.2 or 1.3 and adds HSTS
 (`max-age=31536000; includeSubDomains`) on HTTPS responses.
+
+### HTTP-only terminals
+
+Some ZKTeco ADMS terminals cannot use TLS and push events to `/iclock/` over
+HTTP. Terminals that call `/api/v1/device-api/push/` may be in the same
+position. By default these paths are redirected like everything else, which such
+terminals do not follow. To serve only these two path prefixes over HTTP on
+port 80, export `NGINX_HTTP_DEVICE_PUSH=on` and recreate Nginx. Other paths
+keep the HTTPS redirect.
+
+Cleartext carries the push token in the URL and the event data, including
+attendance records and face pictures, so anyone on the network path can read or
+replay it. Enable this only for terminals on a trusted, isolated network, bind
+port 80 to that network with `NGINX_HTTP_BIND`, and prefer HTTPS-capable
+terminals wherever possible.
 
 ### ACME issuance and renewal
 

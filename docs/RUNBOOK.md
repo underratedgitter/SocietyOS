@@ -11,7 +11,8 @@ If MQTT TLS is published, add `-f docker-compose.mqtt-tls.yml` before the
 digest file in the alias and in the production preflight command. Export the
 host settings in the [deployment guide](DEPLOYMENT.md) before running Compose.
 Keep the [Compose secret files](DEPLOYMENT.md#1-configure-secrets) and generated
-broker credentials in the secret manager and out of incident channels.
+broker credentials in the secret manager;
+never paste their values into an incident channel.
 
 ## First five minutes
 
@@ -44,7 +45,7 @@ for decisions; `message` is safe to show to users.
 
 ```bash
 sos ps
-sos up -d --no-build --wait
+sos up -d
 sos logs --tail=200 api
 ```
 
@@ -71,8 +72,12 @@ placeholder secrets or an `http://` `WEB_URL`.
 
 2. If the volume is full, free space and restart. Do not delete
    `postgres_data`.
-3. If the database is corrupted, follow the [restore procedure](#restore-and-disaster-recovery)
-   with the most recent verified dump.
+3. If the database is corrupted, restore the most recent verified dump:
+
+   ```bash
+   CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh backups/societyos-<stamp>.dump
+   ```
+
 4. After recovery, run `curl -fsS "https://$NGINX_PUBLIC_HOST/api/v1/readyz"`, sign in, and
    check the access log shows new events. Audit gaps are expected between the
    last backup and the incident; note the window in the ticket.
@@ -278,26 +283,20 @@ including the code or key.
 ## Restore and disaster recovery
 
 1. Provision the host and check out the same revision.
-2. Restore the [Compose secrets](DEPLOYMENT.md#1-configure-secrets), including
-   the HTTPS certificate and paging URL, and Mosquitto's `passwd` and `acl`.
-   Apply the [deployment permissions](DEPLOYMENT.md#1-configure-secrets) and
-   restore any custom `POSTGRES_USER` and `POSTGRES_DB` settings for Compose. If the backup
+2. Restore `api_config`, `postgres_password` and `mqtt_health_options` to
+   `infrastructure/docker/secrets/`. Restore `infrastructure/docker/redis/password`
+   and Mosquitto's `passwd` and `acl` from the same backup. Apply the
+   [deployment permissions](DEPLOYMENT.md#1-configure-secrets) and restore any
+   custom `POSTGRES_USER` and `POSTGRES_DB` settings for Compose. If the backup
    predates Docker secrets, follow the [configuration migration steps](DEPLOYMENT.md#migrate-an-existing-envproduction-deployment).
-3. Run the [production preflight](DEPLOYMENT.md#3-deploy-by-digest) and set
-   `DUMP` to the verified archive. The restore script accepts a single Compose
-   file. Pass it a private temporary rendering of the full stack so its API
-   and web recreation uses the release digests and observability settings.
+3. Start PostgreSQL and wait until it is healthy. Set `DUMP` to the verified
+   archive. The restore script restarts the application services and their
+   dependencies after the database transaction commits. Start the proxy last.
 
    ```bash
    sos up -d --wait postgres
-   (
-     umask 077
-     restore_compose=$(mktemp) || exit 1
-     trap 'rm -f "$restore_compose"' EXIT
-     sos config --no-env-resolution > "$restore_compose" &&
-       COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_FILE="$restore_compose" CONFIRM_RESTORE=yes \
-       sh infrastructure/scripts/restore-postgres.sh "$DUMP"
-   ) && sos up -d --no-build --wait
+   CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh "$DUMP"
+   sos up -d --wait
    ```
 
    If the database transaction fails, it rolls back and leaves `api` and

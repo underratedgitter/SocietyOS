@@ -52,7 +52,7 @@ outbox, Redis and Alertmanager. Warnings are visible in Alertmanager, and the
 the `alertmanager_webhook_url` Docker secret. Use a PagerDuty,
 Opsgenie or Slack integration that accepts Alertmanager webhook payloads, or
 point the secret at a compatible relay that translates the payload to the
-provider's native format. Use HTTPS for external receivers.
+provider's native format. The webhook URL must use HTTPS; the preflight rejects `http://`.
 
 For optional email delivery alongside the webhook, set
 `ALERTMANAGER_EMAIL_CONFIG_FILE` to a private YAML file containing an
