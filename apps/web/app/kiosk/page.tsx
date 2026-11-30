@@ -18,6 +18,7 @@ import type { AccessPoint, SocietySummary, VerifyResponse } from '@/lib/types';
 import { reasonLabel } from '@/lib/format';
 import { societyList, useSession } from '@/components/session-provider';
 import { errorMessage } from '@/components/ui';
+import { GateOpenAction } from '@/components/gate-open-action';
 import { GateVisualizer, type VisualGateState } from '@/components/gate-visualizer';
 import { playAuthorizedChime, playDeniedBuzzer, playKeypadClick } from '@/lib/sound';
 
@@ -45,7 +46,9 @@ export default function KioskPage() {
   const [result, setResult] = useState<VerifyResponse | null>(null);
   const [gateVisualState, setGateVisualState] = useState<VisualGateState>('CLOSED');
   const [biometricScanning, setBiometricScanning] = useState(false);
+  const [gateOpened, setGateOpened] = useState(false);
   const gateTimers = useRef<number[]>([]);
+  const canOpenGate = societies.find((item) => item.id === societyId)?.role === 'GUARD';
 
   // Each verification must cancel the previous animation; otherwise a denied credential
   // presented within ~6s of an allowed one is shown with the barrier swinging OPEN.
@@ -108,15 +111,29 @@ export default function KioskPage() {
 
   useEffect(() => {
     if (!result) return;
+    // A guard may still press Open gate until the verification's window ends.
+    const openWindowMs = result.decision === 'AUTHORIZED' && canOpenGate && !gateOpened && result.gateOpenExpiresAt
+      ? Date.parse(result.gateOpenExpiresAt) - Date.now() + 3000
+      : 0;
     const timer = window.setTimeout(
       () => {
         setResult(null);
         setGateVisualState('CLOSED');
       },
-      result.decision === 'AUTHORIZED' ? 7000 : 9000,
+      Math.max(result.decision === 'AUTHORIZED' ? 7000 : 9000, openWindowMs),
     );
     return () => window.clearTimeout(timer);
-  }, [result]);
+  }, [result, canOpenGate, gateOpened]);
+
+  const animateGateOpen = useCallback(() => {
+    clearGateTimers();
+    setGateVisualState('OPENING');
+    gateTimers.current = [
+      window.setTimeout(() => setGateVisualState('OPEN'), 500),
+      window.setTimeout(() => setGateVisualState('CLOSING'), 4800),
+      window.setTimeout(() => setGateVisualState('CLOSED'), 6400),
+    ];
+  }, [clearGateTimers]);
 
   const selectGate = useCallback(
     (id: string) => {
@@ -139,6 +156,7 @@ export default function KioskPage() {
     setBusy(true);
     setError('');
     setResult(null);
+    setGateOpened(false);
     clearGateTimers();
     try {
       const response = await apiRequest<VerifyResponse>('/api/v1/access/manual-verify', {
@@ -151,12 +169,9 @@ export default function KioskPage() {
 
       if (response.decision === 'AUTHORIZED') {
         playAuthorizedChime();
-        setGateVisualState('OPENING');
-        gateTimers.current = [
-          window.setTimeout(() => setGateVisualState('OPEN'), 500),
-          window.setTimeout(() => setGateVisualState('CLOSING'), 4800),
-          window.setTimeout(() => setGateVisualState('CLOSED'), 6400),
-        ];
+        // Verification alone moves nothing; the barrier only animates once a command went out.
+        if (response.commandId) animateGateOpen();
+        else setGateVisualState('CLOSED');
       } else {
         playDeniedBuzzer();
         setGateVisualState('CLOSED');
@@ -302,6 +317,25 @@ export default function KioskPage() {
                   </div>
                 </div>
               </div>
+              {result.decision === 'AUTHORIZED' && !result.commandId ? (
+                <div className="kiosk-sub" style={{ marginTop: 14 }}>
+                  Verified — waiting for guard to open
+                </div>
+              ) : null}
+              {canOpenGate && result.decision === 'AUTHORIZED' && result.gateOpenExpiresAt && gate ? (
+                <div style={{ marginTop: 14 }}>
+                  <GateOpenAction
+                    key={result.accessEventId}
+                    gate={gate}
+                    accessEventId={result.accessEventId}
+                    expiresAt={result.gateOpenExpiresAt}
+                    onOpened={() => {
+                      setGateOpened(true);
+                      animateGateOpen();
+                    }}
+                  />
+                </div>
+              ) : null}
               <div className="kiosk-sub" style={{ marginTop: 14, fontSize: 12 }}>
                 Event {result.accessEventId.slice(0, 8)} · Screen resets automatically
               </div>

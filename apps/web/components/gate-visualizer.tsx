@@ -14,7 +14,6 @@ interface GateVisualizerProps {
   sensorClear?: boolean;
   emergencyActive?: boolean;
   interactive?: boolean;
-  onOpenPulse?: () => void;
   onEmergencyHold?: () => void;
   onResetGate?: () => void;
 }
@@ -27,7 +26,6 @@ export function GateVisualizer({
   sensorClear = true,
   emergencyActive = false,
   interactive = false,
-  onOpenPulse,
   onEmergencyHold,
   onResetGate,
 }: GateVisualizerProps) {
@@ -222,14 +220,6 @@ export function GateVisualizer({
       {/* Interactive Controls (For Guards & Admins) */}
       {interactive && (
         <div className="gate-viz-controls">
-          <button
-            type="button"
-            className="btn btn-small btn-primary"
-            onClick={onOpenPulse}
-            disabled={state === 'OPEN' || isTransitioning}
-          >
-            Open Gate Pulse (10s)
-          </button>
           <button
             type="button"
             className={`btn btn-small ${emergencyActive ? 'btn-danger' : ''}`}

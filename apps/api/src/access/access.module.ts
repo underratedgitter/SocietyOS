@@ -6,10 +6,12 @@ import { AuthModule } from '../auth/auth.module';
 import { DevicesModule } from '../devices/devices.module';
 import { VisitorsModule } from '../visitors/visitors.module';
 import { NotificationsModule } from '../notifications/notifications.module';
+import { GuardGateOpenController } from './guard-gate-open.http';
+import { GuardGateOpenService } from './guard-gate-open.service';
 
 @Module({
   imports: [AuthModule, DevicesModule, VisitorsModule, NotificationsModule],
-  controllers: [AccessController, AccessBackfillController],
-  providers: [AccessEngineService],
+  controllers: [AccessController, AccessBackfillController, GuardGateOpenController],
+  providers: [AccessEngineService, GuardGateOpenService],
 })
 export class AccessModule {}

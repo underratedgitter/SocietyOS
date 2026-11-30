@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import * as crypto from 'crypto';
-import { CredentialType, Prisma } from '@prisma/client';
+import { CredentialType, MembershipRole, Prisma } from '@prisma/client';
 import { accessDecisions, gateCommandOutcomes } from '../common/metrics';
 import { AppException } from '../common/app.exception';
 import { PrismaService } from '../common/prisma.service';
@@ -9,6 +9,7 @@ import { RateLimitService } from '../common/rate-limit.service';
 import { MqttService } from '../devices/mqtt.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { BiometricsService } from '../devices/biometrics.service';
+import { getEnv } from '../config';
 
 export interface VerifyContext {
   societyId: string;
@@ -20,6 +21,7 @@ export interface VerifyContext {
   deviceId?: string;
   deviceUid?: string;
   actorUserId?: string;
+  actorRole?: MembershipRole;
 }
 
 export interface VerifyResponse {
@@ -28,6 +30,7 @@ export interface VerifyResponse {
   accessEventId: string;
   commandId?: string;
   expiresAt?: string;
+  gateOpenExpiresAt?: string;
 }
 
 export const REASON = {
@@ -50,13 +53,13 @@ export const REASON = {
 } as const;
 
 
-const COMMAND_EXPIRY_SECONDS = 30;
+export const COMMAND_EXPIRY_SECONDS = 30;
 const IDEMPOTENCY_TTL_MINUTES = 10;
 
 type AuthorizedOutcome = {
   kind: 'AUTHORIZED';
   accessEventId: string;
-  commandId: string;
+  commandId?: string;
   redemptionId: string;
   expiresAt: Date;
   passId: string;
@@ -137,12 +140,15 @@ export class AccessEngineService {
         },
         ctx.source === 'DEVICE' && ctx.deviceId
           ? { deviceId: ctx.deviceId, requestId: ctx.requestId }
-          : undefined,
+          : ctx.source === 'GUARD_CONSOLE' && ctx.actorUserId
+            ? { actorUserId: ctx.actorUserId, actorRole: ctx.actorRole, requestId: ctx.requestId }
+            : undefined,
       );
       const bioResponse: VerifyResponse = {
         decision: bioResult.decision,
         reasonCode: bioResult.reasonCode,
         accessEventId: bioResult.accessEventId,
+        ...('gateOpenExpiresAt' in bioResult ? { gateOpenExpiresAt: bioResult.gateOpenExpiresAt } : {}),
       };
       await this.prisma.idempotencyRecord.update({
         where: { key: idemKey },
@@ -187,12 +193,13 @@ export class AccessEngineService {
     const response = this.toResponse(outcome, ctx);
     if (outcome.kind === 'DENIED') return response;
 
-    if (ctx.source === 'DEVICE') {
+    if (ctx.source === 'DEVICE' && outcome.commandId) {
+      const commandId = outcome.commandId;
       try {
-        await this.mqtt.publishCommand(outcome.commandId);
+        await this.mqtt.publishCommand(commandId);
       } catch (error) {
-        this.logger.warn(`Gate command ${outcome.commandId} could not be dispatched: ${String(error)}`);
-        return this.compensate(outcome, ctx, idemKey);
+        this.logger.warn(`Gate command ${commandId} could not be dispatched: ${String(error)}`);
+        return this.compensate(outcome, commandId, ctx, idemKey);
       }
     }
 
@@ -221,6 +228,9 @@ export class AccessEngineService {
       accessEventId: outcome.accessEventId,
       ...(ctx.source === 'DEVICE'
         ? { commandId: outcome.commandId, expiresAt: outcome.expiresAt.toISOString() }
+        : {}),
+      ...(ctx.source === 'GUARD_CONSOLE' && ctx.actorUserId && ctx.actorRole === 'GUARD'
+        ? { gateOpenExpiresAt: outcome.expiresAt.toISOString() }
         : {}),
     };
   }
@@ -444,10 +454,9 @@ export class AccessEngineService {
     if (ctx.source === 'GUARD_CONSOLE') {
       return {
         kind: 'AUTHORIZED',
-        accessEventId: await this.recordAccess(tx, ctx, 'AUTHORIZED', REASON.VALID, pass.id),
-        commandId: '',
+        accessEventId: await this.recordAccess(tx, ctx, 'AUTHORIZED', REASON.VALID, pass.id, ctx.accessPointId, now),
         redemptionId,
-        expiresAt: now,
+        expiresAt: new Date(now.getTime() + getEnv().guardGateOpenWindowSeconds * 1000),
         passId: pass.id,
         hostUserId: pass.hostUserId,
         visitorName: pass.visitor.name,
@@ -497,6 +506,7 @@ export class AccessEngineService {
     reasonCode: string,
     passId: string | null,
     accessPointId: string | null = ctx.accessPointId,
+    requestedAt?: Date,
   ): Promise<string> {
     const event = await tx.accessEvent.create({
       data: {
@@ -509,6 +519,10 @@ export class AccessEngineService {
         credentialType: ctx.credentialType as CredentialType,
         source: ctx.source,
         requestId: ctx.requestId,
+        requestedAt,
+        ...(ctx.source === 'GUARD_CONSOLE' && decision === 'AUTHORIZED' && ctx.actorUserId
+          ? { meta: { actorUserId: ctx.actorUserId } }
+          : {}),
       },
     });
     return event.id;
@@ -517,12 +531,13 @@ export class AccessEngineService {
   /** The command could not be dispatched; roll back the redemption, keep the denial event. */
   private async compensate(
     outcome: AuthorizedOutcome,
+    commandId: string,
     ctx: VerifyContext,
     idemKey: string,
   ): Promise<VerifyResponse> {
     const result = await this.prisma.$transaction(async (tx) => {
       const expired = await tx.gateCommand.updateMany({
-        where: { id: outcome.commandId, status: 'ISSUED' },
+        where: { id: commandId, status: 'ISSUED' },
         data: { status: 'EXPIRED' },
       });
       await tx.visitorPassUse.deleteMany({ where: { redemptionId: outcome.redemptionId } });
