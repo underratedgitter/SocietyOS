@@ -128,6 +128,8 @@ platform-level `AuditLog`, `SecurityAlert` and `Notification` rows, and erasure
 requests of platform administrators. PostgreSQL checks `INSERT ... RETURNING`,
 which Prisma's `create` uses, against the read policy too. Code that writes such
 rows therefore runs inside a bypass (sign-in, session, privacy, bootstrap).
+The platform-only `PlatformAdminInvite` table also requires an explicit RLS
+bypass for every operation. It sits outside the 38 tenant tables.
 
 The existing tenant-integrity triggers (`20261030162000_tenant_integrity`) run
 as the app role, so their parent lookups are filtered too. A row pointing at
@@ -198,6 +200,7 @@ is set anywhere else.
 | `PLATFORM_CREATE_SOCIETY` | `societies.service.ts` `createSociety` | Platform administrators create a society, its admin user and membership | `tenant-lifecycle` |
 | `PLATFORM_SOCIETY_DIRECTORY` | `societies.service.ts` `listMine` (platform admins only) | Platform administrators list every society | `rls.e2e-spec.ts` |
 | `PLATFORM_MFA_RESET` | `auth.service.ts` `resetMfa` | A platform administrator resets another user's MFA | `mfa` |
+| `PLATFORM_ADMIN_INVITE` | `platform-admin-invites.service.ts` `issue`, `accept` | Issues or redeems a platform-wide invite and writes its society-less audit row | `admin-workflows.e2e-spec.ts`, `rls.e2e-spec.ts` |
 | `BOOTSTRAP_ADMIN` | `cli/bootstrap-admin.ts` | Creates the first platform administrator and its society-less audit row, outside Nest | `bootstrap-admin` (the CLI runs as the app role against a policy-protected `AuditLog`) |
 | `MAINTENANCE_SWEEP` | `maintenance.service.ts` `sweep` | Expiry and retention run over every society | `rls.e2e-spec.ts`, `privacy` |
 | `NOTIFICATION_OUTBOX_DRAIN` | `notifications.service.ts` `drain` | The outbox dispatcher delivers for every society | `rls.e2e-spec.ts` |

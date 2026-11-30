@@ -153,6 +153,7 @@ directly on the API container.
 | `MQTT_TLS_REJECT_UNAUTHORIZED` | no | Defaults to `true`. Production requires certificate verification |
 | `COOKIE_SECURE` | no | Defaults to `true` in production; keep it true |
 | `RATE_LIMIT_ENABLED` | no | Defaults to `true` |
+| `ACCESS_BACKFILL_WINDOW_HOURS` | no | Maximum age of a manually backfilled access entry in hours. Use a positive integer. Defaults to `72` |
 | `CORS_ORIGINS` | no | Extra comma-separated origins; `WEB_URL` is always allowed |
 | `NOTIFICATION_WEBHOOK_URL` / `NOTIFICATION_WEBHOOK_SECRET` | no | Outbound notification delivery |
 | `SMS_PROVIDER` / `TWILIO_*` / `MSG91_*` | no | Automated SMS delivery (`twilio`, `msg91`, or `mock`) |
@@ -302,9 +303,11 @@ docker compose -f docker-compose.prod.yml exec -T api \
 
 Retrieve the temporary password from the private file through your secure
 credential handoff. Change it at first sign-in and remove the file afterward.
-The command creates the account and its `PLATFORM_ADMIN_BOOTSTRAPPED` audit
-entry in one transaction. It refuses to modify an existing user when re-run for
-the same email.
+The command creates the first account and its `PLATFORM_ADMIN_BOOTSTRAPPED`
+audit entry in one transaction. It refuses to run once a platform administrator
+exists. Enroll app TOTP at first sign-in, then use **Invite platform admin** in
+the Platform Console to add a second administrator. See
+[Invite a platform administrator](RUNBOOK.md#invite-a-platform-administrator).
 
 Verify:
 

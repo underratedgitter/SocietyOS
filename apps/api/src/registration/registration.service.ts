@@ -144,6 +144,8 @@ export class RegistrationService {
           societyId: dto.societyId,
           role: 'RESIDENT',
           status: 'PENDING_APPROVAL',
+          requestedFlatId: flatInfo?.id,
+          requestedRelationship: flatInfo ? dto.relationship ?? 'FAMILY' : undefined,
         },
       });
 
@@ -154,9 +156,6 @@ export class RegistrationService {
           version: dto.privacyNoticeVersion,
         },
       });
-
-      // Require society administrator approval before linking flat ownership or granting pass-generation rights
-      // Unauthenticated resident self-registration cannot take over flat ownership directly
 
       const tokens = await this.auth.issueSessionTokens(user, userAgent, tx);
       return { user, tokens };

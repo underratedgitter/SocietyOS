@@ -1,4 +1,4 @@
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import {
   IsArray,
   IsEmail,
@@ -15,6 +15,14 @@ import {
 } from 'class-validator';
 
 const VISITOR_CATEGORIES = ['RELATIVE', 'FRIEND', 'DELIVERY', 'CAB', 'MAINTENANCE', 'OTHER'] as const;
+
+export class RejectResidentDto {
+  @Transform(({ value }: { value: unknown }) => typeof value === 'string' ? value.trim() : value)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(250)
+  reason!: string;
+}
 
 export class CreateSocietyDto {
   @IsString()

@@ -202,6 +202,15 @@ model Session {
   @@index([expiresAt])
 }
 
+model PlatformAdminInvite {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique
+  name         String
+  tokenHash    String    @unique
+  expiresAt    DateTime  @db.Timestamptz(6)
+  consumedAt   DateTime? @db.Timestamptz(6)
+}
+
 // ---------- Tenancy ----------
 
 model Society {
@@ -238,9 +247,12 @@ model SocietyMembership {
   role      MembershipRole
   status    MembershipStatus @default(ACTIVE)
   createdAt DateTime         @default(now()) @db.Timestamptz(6)
+  requestedFlatId       String?           @db.Uuid
+  requestedRelationship FlatRelationship?
 
   society Society @relation(fields: [societyId], references: [id], onDelete: Cascade)
   user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestedFlat Flat? @relation(fields: [requestedFlatId], references: [id], onDelete: SetNull)
 
   @@unique([societyId, userId])
   @@index([userId])
@@ -273,6 +285,7 @@ model Flat {
   maintenanceTickets MaintenanceTicket[]
   amenityBookings AmenityBooking[]
   maintenanceInvoices MaintenanceInvoice[]
+  residentRegistrationRequests SocietyMembership[]
 
   @@unique([buildingId, flatNumber])
 }
@@ -565,6 +578,8 @@ model AccessEvent {
   requestId     String?
   meta          Json?
   requestedAt   DateTime       @default(now()) @db.Timestamptz(6)
+  backfilledAt  DateTime?      @db.Timestamptz(6)
+  backfilledByUserId String?   @db.Uuid
 
   society     Society      @relation(fields: [societyId], references: [id])
   accessPoint AccessPoint? @relation(fields: [accessPointId], references: [id])

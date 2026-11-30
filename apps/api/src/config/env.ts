@@ -36,6 +36,7 @@ export interface AppEnv {
   cookieSecure: boolean;
   swaggerEnabled: boolean;
   rateLimitEnabled: boolean;
+  accessBackfillWindowHours: number;
   notificationWebhookUrl?: string;
   notificationWebhookSecret?: string;
   smsProvider: 'twilio' | 'msg91' | 'mock';
@@ -86,7 +87,7 @@ function int(name: string, fallback: number): number {
   if (!raw) return fallback;
   if (!/^\d+$/.test(raw)) fail(`${name} must be a positive integer`);
   const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) fail(`${name} must be a positive integer`);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) fail(`${name} must be a positive integer`);
   return parsed;
 }
 
@@ -418,6 +419,7 @@ export function loadEnv(): AppEnv {
     cookieSecure,
     swaggerEnabled: bool('ENABLE_SWAGGER', !isProduction),
     rateLimitEnabled,
+    accessBackfillWindowHours: int('ACCESS_BACKFILL_WINDOW_HOURS', 72),
     notificationWebhookUrl: process.env.NOTIFICATION_WEBHOOK_URL?.trim() || undefined,
     notificationWebhookSecret: process.env.NOTIFICATION_WEBHOOK_SECRET?.trim() || undefined,
     smsProvider,

@@ -79,6 +79,7 @@ import {
   type CredentialInfo,
 } from '@/components/admin/forms';
 import { SocietySettings } from '@/components/admin/settings';
+import { ResidentApprovals } from '@/components/admin/resident-approvals';
 import { BiometricIdentities } from '@/components/admin/biometric-ids';
 
 import { Polls } from '@/components/polls';
@@ -504,8 +505,14 @@ function AdminWorkspace() {
           <Expenses key={societyId} societyId={societyId} timezone={timezone} admin />
         ) : tab === 'residents' ? (
           <>
+            {societyId ? (
+              <ResidentApprovals key={societyId} societyId={societyId} refreshKey={refreshKey} onReviewed={(message) => {
+                notify(message);
+                reload();
+              }} />
+            ) : null}
             <ResidentsTab
-              residents={data.residents}
+              residents={data.residents.filter((resident) => resident.status !== 'PENDING_APPROVAL')}
               busyKey={busyKey}
               onRemove={removeMember}
               onAdd={() => setCreateModal('resident')}

@@ -137,7 +137,7 @@ export interface Resident {
   name: string;
   email?: string;
   phone?: string | null;
-  status: 'ACTIVE' | 'INVITED' | 'DISABLED';
+  status: 'ACTIVE' | 'INVITED' | 'DISABLED' | 'PENDING_APPROVAL';
   flats: { id: string; flatNumber: string; building: string; relationship: string }[];
 }
 
@@ -169,6 +169,9 @@ export interface AccessEvent {
   credentialType: 'PIN' | 'QR' | null;
   source: string;
   requestedAt: string;
+  backfilledAt?: string | null;
+  backfilledByUserId?: string | null;
+  meta?: { logReference?: string } | null;
   accessPoint?: { id: string; name: string } | null;
   pass?: {
     id: string;

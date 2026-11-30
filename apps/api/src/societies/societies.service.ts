@@ -580,6 +580,9 @@ export class SocietiesService {
       if (membership && membership.role !== 'RESIDENT') {
         throw AppException.conflict('ROLE_CONFLICT', 'This user already has a staff role in this society');
       }
+      if (membership && membership.status !== 'ACTIVE' && input.actorRole !== 'SOCIETY_ADMIN') {
+        throw AppException.forbidden('RESIDENT_APPROVAL_REQUIRED', 'A society administrator must restore this membership');
+      }
       if (!membership) {
         await tx.societyMembership.create({
           data: {
@@ -592,7 +595,7 @@ export class SocietiesService {
       } else if (membership.status !== 'ACTIVE') {
         await tx.societyMembership.update({
           where: { id: membership.id },
-          data: { status: 'ACTIVE' },
+          data: { status: 'ACTIVE', requestedFlatId: null, requestedRelationship: null },
         });
       }
 

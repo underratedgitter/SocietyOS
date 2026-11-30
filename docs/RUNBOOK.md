@@ -83,6 +83,26 @@ placeholder secrets or an `http://` `WEB_URL`.
 Data loss boundary: passes, access events, audit logs and sessions created after
 the dump are lost. Redis contents are expendable.
 
+### Record entries after an outage
+
+During an outage, use the site's approved manual process to record entries on
+paper. Capture the time of each entry and assign it a unique paper-log
+reference. Keep names, pass codes, and other personal information out of that
+reference. After recovery, open **Record outage entry** in the Guard Console and enter
+the actual local time and paper-log reference. Correct the workstation time
+zone first if it differs from the site's time zone. Society administrators and guards can also
+use `POST /api/v1/societies/<societyId>/access-events/backfill` with an
+offset-qualified `occurredAt`, the `logReference`, and a UUID `requestId` reused
+for retries.
+
+Entries more than two minutes in the future and entries older than
+`ACCESS_BACKFILL_WINDOW_HOURS` (72 hours by default) are rejected. An entry up to
+two minutes ahead, which workstation clock skew can cause, is recorded at the
+server time. Verify the backfilled row in **Entry log** and its
+`ACCESS_EVENT_BACKFILLED` audit entry. The record includes the operator, actual
+entry time, and import time. Backfill only paper entries missing from the
+ledger. The operation leaves gates and pass counts untouched.
+
 ## Gate does not open
 
 Work from the outside in:
@@ -265,6 +285,30 @@ is locked out of verification until that window expires. Repeated `MFA_VERIFY_FA
 mean its password is likely known to someone else: rotate it and investigate.
 If a code was already accepted, wait for the next one. Complete administrator sign-in on the website when using a mobile
 device.
+
+### Review resident registrations
+
+In the Society Admin Console, open **Residents** and review **Pending resident
+registrations**. Check the applicant and requested flat before approving.
+Approval activates their resident account and links the requested flat. For an
+older request showing **No flat on file**, approve after verifying the resident,
+then assign their flat from the resident directory. Rejection requires a reason
+and disables the pending membership. The API audits both decisions and queues a
+notice through configured SMS or the notification webhook for email delivery.
+
+### Invite a platform administrator
+
+1. Sign in as an enrolled platform administrator. In the Platform Console,
+   open **Invite platform admin** and enter the new administrator's name, unused
+   email address, and a fresh code from your authenticator app.
+2. Share the link privately with the intended recipient. It expires after
+   24 hours and can be used once. Issuing a new invite for the same address
+   invalidates the earlier link. Use a new authenticator code for each invite.
+3. The recipient opens the link, chooses a password, then signs in to enroll
+   app TOTP. Platform privileges become available after enrollment. Have them
+   store their one-time recovery codes securely.
+4. Verify the `PLATFORM_ADMIN_INVITE_CREATED` and
+   `PLATFORM_ADMIN_INVITE_ACCEPTED` audit events.
 
 ### Reset an administrator's MFA
 

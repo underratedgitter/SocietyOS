@@ -2,9 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { ArrowRight, CheckCircle2, ShieldCheck } from 'lucide-react';
-import { useSession } from '@/components/session-provider';
 import { Notice, errorMessage } from '@/components/ui';
 import { fetchPublicFlats, fetchPublicSocieties, submitUserRegistration } from './api';
 import type { PublicFlatSummary, PublicSocietySummary, RegistrationFormState } from './types';
@@ -12,9 +10,6 @@ import type { PublicFlatSummary, PublicSocietySummary, RegistrationFormState } f
 const PRIVACY_NOTICE_VERSION = '2026-11-30-draft-1';
 
 export function UserRegistrationForm() {
-  const router = useRouter();
-  const { reload } = useSession();
-
   const [societies, setSocieties] = useState<PublicSocietySummary[]>([]);
   const [flats, setFlats] = useState<PublicFlatSummary[]>([]);
   const [loadingSocieties, setLoadingSocieties] = useState(true);
@@ -122,12 +117,6 @@ export function UserRegistrationForm() {
       });
 
       setRegisteredSuccess(true);
-      await reload();
-
-      // Navigate to resident workspace
-      setTimeout(() => {
-        router.replace('/resident');
-      }, 1200);
     } catch (caught) {
       setError(errorMessage(caught));
     } finally {
@@ -139,10 +128,11 @@ export function UserRegistrationForm() {
     return (
       <div style={{ textAlign: 'center', padding: '32px 16px' }}>
         <CheckCircle2 size={48} color="var(--primary)" style={{ margin: '0 auto 16px' }} />
-        <h3 className="login-form-title" style={{ fontSize: 22 }}>Welcome to SocietyOS!</h3>
+        <h3 className="login-form-title" style={{ fontSize: 22 }}>Registration pending approval</h3>
         <p className="login-form-sub" style={{ marginTop: 8 }}>
-          Your account and flat profile have been configured. Taking you to your resident dashboard…
+          Your society administrator will review your request. You can sign in once it is approved.
         </p>
+        <Link href="/login" className="btn btn-primary" style={{ marginTop: 16 }}>Sign in</Link>
       </div>
     );
   }
