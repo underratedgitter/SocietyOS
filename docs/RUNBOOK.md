@@ -93,12 +93,16 @@ Work from the outside in:
    exhausted or wrong-gate passes.
 2. **Did the guard press Open gate?** Verification in the guard console (and
    in kiosk mode, which uses the same endpoint) only records the decision and
-   never opens the gate; the kiosk has no Open gate button, so a signed-in
-   guard must use the console. The same guard can issue one command at the verified
-   gate within 60 seconds by default. Check the `GUARD_GATE_OPEN` audit action
-   for the attempt outcome and the command ID if one was issued. The API limits
-   attempts to 20 per minute per signed-in user or per IP for unauthenticated
-   requests.
+   never opens the gate; only a guard sees the Open gate button, in the
+   console and on the kiosk, and administrators do not. The same guard can issue
+   one command at the verified gate within 60 seconds by default. Check the
+   `GUARD_GATE_OPEN` audit action for the attempt outcome and the command ID if
+   one was issued. Unauthenticated and rate-limited attempts are written to the
+   API log, not the audit trail. The API limits attempts to 20 per minute per
+   signed-in user or per IP for unauthenticated requests. A `503
+   CONTROLLER_UNAVAILABLE` happens before any command is created and can be
+   retried; a `502 GATE_COMMAND_DISPATCH_FAILED` means delivery is uncertain,
+   so the gate must be opened manually.
 3. **Is the controller online?** Guard actuation needs an active native
    controller assigned to that gate, a command signing credential, a heartbeat
    in the last two minutes and a connected broker. If the console reports that
