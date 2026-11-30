@@ -12,7 +12,7 @@ import { runWithMemberSocieties, runWithRlsBypass, runWithSociety } from '../../
 import { sha256 } from '../../src/common/crypto.util';
 import { BiometricsService } from '../../src/devices/biometrics.service';
 import { NotificationsService } from '../../src/notifications/notifications.service';
-import { createOwnerPrisma, createTestApp, login, USERS, waitFor } from './support';
+import { createOwnerPrisma, createTestApp, login, uniqueSuffix, USERS, waitFor } from './support';
 
 /**
  * Database-enforced tenant isolation (docs/RLS.md). Fixtures are written by the owner;
@@ -272,8 +272,23 @@ describe('PostgreSQL row-level security (as the app role)', () => {
       expect(tables.filter((t) => !t.rls).map((t) => t.name)).toEqual(GLOBAL_TABLES);
       expect(tables.filter((t) => t.rls && (t.policies < 1 || t.forced))).toEqual([]);
       expect(tables.filter((t) => GLOBAL_TABLES.includes(t.name) && t.tenant)).toEqual([]);
-      // Every protected table is probed below, so a new tenant table needs a case here too.
-      expect(CASES.map((c) => c.table).sort()).toEqual(protectedTables.sort());
+      // The invite table is platform-wide and has a separate policy probe below.
+      expect([...CASES.map((c) => c.table), 'PlatformAdminInvite'].sort()).toEqual(protectedTables.sort());
+    });
+
+    it('only exposes platform invitations in an explicit bypass', async () => {
+      const invite = await owner.platformAdminInvite.create({
+        data: {
+          name: 'RLS platform fixture',
+          email: `invite-rls-${uniqueSuffix()}@example.com`,
+          tokenHash: uniqueSuffix(),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      });
+      const row = `id = '${invite.id}'`;
+      expect(await count({}, 'PlatformAdminInvite', row)).toBe(0);
+      expect(await count({ society: a.societyId }, 'PlatformAdminInvite', row)).toBe(0);
+      expect(await count({ bypass: true }, 'PlatformAdminInvite', row)).toBe(1);
     });
   });
 

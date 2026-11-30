@@ -101,3 +101,39 @@ test('resident registration does not submit the previous society flat when the n
   expect(submitted).toMatchObject({ societyId: 's2' });
   expect((submitted as unknown as Record<string, unknown>).flatId).toBeUndefined();
 });
+
+test('resident registration confirms the request is awaiting administrator approval', async ({ page }) => {
+  await page.route('**/api/v1/public/societies', (route) =>
+    route.fulfill(json([{ id: 's1', name: 'Palm Grove', slug: 'palm-grove' }])),
+  );
+  await page.route('**/api/v1/public/societies/s1/flats', (route) =>
+    route.fulfill(json([{ id: 'flat-s1', label: 'A-101' }])),
+  );
+  await page.route('**/api/v1/auth/me', (route) => route.fulfill(json({ message: 'no session' }, 401)));
+  await page.route('**/api/v1/auth/refresh', (route) => route.fulfill(json({ message: 'no session' }, 401)));
+  await page.route('**/api/v1/auth/register', (route) => route.fulfill(json({}, 201)));
+  await page.goto('/register');
+  await expect(page.locator('#reg-flat')).toHaveValue('flat-s1');
+  await page.fill('#reg-name', 'Test Resident');
+  await page.fill('#reg-email', 'new@example.dev');
+  await page.fill('#reg-password', 'long-enough-pass');
+  await page.fill('#reg-confirm', 'long-enough-pass');
+  await page.check('#reg-privacy');
+  await page.getByRole('button', { name: /Complete Registration/ }).click();
+  await expect(page.getByRole('heading', { name: 'Registration pending approval' })).toBeVisible();
+  await expect(page).toHaveURL(/\/register$/);
+});
+
+test('platform invitation reads the URL fragment and lets the invitee choose a password', async ({ page }) => {
+  const token = 'a'.repeat(43);
+  await page.route('**/api/v1/auth/platform-admin-invites/accept', (route) => {
+    expect(route.request().postDataJSON()).toEqual({ token, password: 'long-enough-pass' });
+    return route.fulfill(json({ email: 'invitee@example.dev' }));
+  });
+  await page.goto(`/platform/invite#${token}`);
+  await expect(page).toHaveURL(/\/platform\/invite$/);
+  await page.getByLabel('Choose a password').fill('long-enough-pass');
+  await page.getByRole('button', { name: 'Accept invitation' }).click();
+  await expect(page.getByText('invitee@example.dev')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
+});

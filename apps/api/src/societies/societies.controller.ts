@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { SocietyScopeGuard } from '../auth/society-scope.guard';
@@ -7,6 +7,7 @@ import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthedRequest, JwtUser } from '../auth/jwt-auth.guard';
 import { paramStr } from '../common/params';
 import { SocietiesService } from './societies.service';
+import { ResidentApprovalsService } from './resident-approvals.service';
 import {
   AddFlatMemberDto,
   CreateBuildingDto,
@@ -14,6 +15,7 @@ import {
   CreateGuardDto,
   CreateSocietyDto,
   InviteResidentDto,
+  RejectResidentDto,
   UpdateSocietyDto,
 } from './societies.dto';
 
@@ -22,7 +24,7 @@ import {
 @Controller()
 @UseGuards(JwtAuthGuard)
 export class SocietiesController {
-  constructor(private readonly societies: SocietiesService) {}
+  constructor(private readonly societies: SocietiesService, private readonly approvals: ResidentApprovalsService) {}
 
   @Post('societies')
   createSociety(@CurrentUser() user: JwtUser, @Body() dto: CreateSocietyDto) {
@@ -116,6 +118,34 @@ export class SocietiesController {
       user!.sub,
       paramStr(req.params.societyId),
     );
+  }
+
+  @Get('societies/:societyId/residents/pending')
+  @UseGuards(SocietyScopeGuard)
+  @RequireRoles('SOCIETY_ADMIN')
+  listPendingResidents(@CurrentUser() user: JwtUser, @Req() req: AuthedRequest) {
+    return this.approvals.list(user.sub, req.membership!.societyId);
+  }
+
+  @Post('societies/:societyId/residents/pending/:userId/approve')
+  @UseGuards(SocietyScopeGuard)
+  @RequireRoles('SOCIETY_ADMIN')
+  @HttpCode(200)
+  approveResident(@CurrentUser() user: JwtUser, @Req() req: AuthedRequest, @Param('userId', ParseUUIDPipe) userId: string) {
+    return this.approvals.decide(user.sub, req.membership!.societyId, userId);
+  }
+
+  @Post('societies/:societyId/residents/pending/:userId/reject')
+  @UseGuards(SocietyScopeGuard)
+  @RequireRoles('SOCIETY_ADMIN')
+  @HttpCode(200)
+  rejectResident(
+    @CurrentUser() user: JwtUser,
+    @Req() req: AuthedRequest,
+    @Param('userId', ParseUUIDPipe) userId: string,
+    @Body() dto: RejectResidentDto,
+  ) {
+    return this.approvals.decide(user.sub, req.membership!.societyId, userId, dto.reason);
   }
 
   @Get('societies/:societyId/staff')

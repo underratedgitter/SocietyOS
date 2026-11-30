@@ -49,6 +49,7 @@ import {
 } from '@/components/ui';
 import { GateVisualizer, type VisualGateState } from '@/components/gate-visualizer';
 import { playAuthorizedChime, playDeniedBuzzer, playEmergencyPulse } from '@/lib/sound';
+import { BackfillEntry } from './backfill-entry';
 
 const NAV: NavItem[] = [
   { id: 'console', label: 'Guard console', icon: ShieldCheck },
@@ -88,6 +89,7 @@ function GuardWorkspace() {
   const { session } = useSession();
   const [societyId, setSocietyId] = useState('');
   const [tab, setTab] = useState('console');
+  const [backfillOpen, setBackfillOpen] = useState(false);
   const [data, setData] = useState<GuardData>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -233,6 +235,7 @@ function GuardWorkspace() {
       societies={societies}
       activeSocietyId={societyId}
       onSocietyChange={(id) => {
+        setBackfillOpen(false);
         setSocietyId(id);
         setTab('console');
       }}
@@ -256,6 +259,11 @@ function GuardWorkspace() {
             </p>
           </div>
           <div className="head-actions">
+            {tab !== 'visitors' ? (
+              <button className="btn" type="button" onClick={() => setBackfillOpen(true)} disabled={loading || !data.accessPoints.length}>
+                <ScrollText size={14} /> Record outage entry
+              </button>
+            ) : null}
             <button className="btn" type="button" onClick={reload} disabled={loading}>
               <RefreshCw size={14} /> Refresh
             </button>
@@ -318,6 +326,14 @@ function GuardWorkspace() {
         )}
       </main>
 
+      {backfillOpen ? (
+        <BackfillEntry societyId={societyId} accessPoints={data.accessPoints} onClose={() => setBackfillOpen(false)} onSaved={() => {
+          setBackfillOpen(false);
+          setTab('log');
+          reload();
+          notify('Outage entry recorded');
+        }} />
+      ) : null}
       {toast ? <Toast message={toast.message} error={toast.error} onClose={() => setToast(null)} /> : null}
     </AppShell>
   );
@@ -940,7 +956,7 @@ function LogTab({
                   <tr key={event.id}>
                     <td className="small">{formatDateTime(event.requestedAt, timezone)}</td>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{event.pass?.visitor.name ?? 'Unknown'}</div>
+                      <div style={{ fontWeight: 600 }}>{event.backfilledAt ? event.meta?.logReference : event.pass?.visitor.name ?? 'Unknown'}</div>
                       <div className="tiny muted">
                         {event.pass ? `Flat ${event.pass.flat.flatNumber}` : 'No linked pass'}
                       </div>
@@ -951,7 +967,7 @@ function LogTab({
                       <div className="tiny muted">{titleCase(event.source)}</div>
                     </td>
                     <td>
-                      <DecisionBadge decision={event.decision} />
+                      {event.backfilledAt ? <Badge tone="neutral">Backfilled</Badge> : <DecisionBadge decision={event.decision} />}
                       <div style={{ marginTop: 4 }}>
                         <ReasonText code={event.reasonCode} />
                       </div>

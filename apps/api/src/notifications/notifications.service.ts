@@ -47,15 +47,15 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     userId?: string;
     channel: NotificationChannelType;
     template: string;
-    payload: Record<string, unknown>;
-  }): Promise<void> {
-    await this.prisma.notification.create({
+    payload: Prisma.InputJsonObject;
+  }, tx: Prisma.TransactionClient = this.prisma): Promise<void> {
+    await tx.notification.create({
       data: {
         societyId: input.societyId,
         userId: input.userId,
-        channel: input.channel as any,
+        channel: input.channel,
         template: input.template,
-        payload: input.payload as never,
+        payload: input.payload,
         nextAttemptAt: new Date(),
       },
     });
