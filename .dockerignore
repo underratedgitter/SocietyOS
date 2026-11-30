@@ -24,7 +24,7 @@ infrastructure/docker/secrets
 apps/api/prisma/seed.ts
 docs/requirements/*.pdf
 *.pdf
-# Database dumps written by backup-postgres.sh default to ./backups.
+# Plaintext dumps that older backup-postgres.sh releases wrote to ./backups.
 backups
 # Local agent worktrees and tool output contain whole repo copies.
 .claude

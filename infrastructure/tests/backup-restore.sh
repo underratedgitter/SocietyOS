@@ -120,6 +120,38 @@ compose up -d --wait minio postgres api web
 sql() { compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"; }
 sql -q -c 'CREATE TABLE backup_probe (id int PRIMARY KEY); INSERT INTO backup_probe VALUES (1), (2), (3);'
 
+# Back up the real migrated schema, including its row-level security policies,
+# helper functions and grants to the API's non-owner role.
+for migration in apps/api/prisma/migrations/*/migration.sql; do
+  sql -q < "$migration" >/dev/null
+done
+printf '%s\n' app-test-password > "$work/app_password"
+compose config > "$work/rendered.yml"
+COMPOSE_FILE="$work/rendered.yml" APP_DB_PASSWORD_FILE="$work/app_password" \
+  sh infrastructure/scripts/setup-postgres-app-role.sh >/dev/null
+fingerprint_sql="
+  SELECT md5(string_agg(line, E'\n' ORDER BY line)) || ' ' ||
+         count(*) FILTER (WHERE line LIKE 'pol:%') || ' ' ||
+         count(*) FILTER (WHERE line LIKE 'rls:%:true:%')
+  FROM (
+    SELECT 'rls:' || relname || ':' || relrowsecurity::text || ':' || relforcerowsecurity::text AS line
+      FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r'
+    UNION ALL SELECT 'pol:' || tablename || ':' || policyname || ':' || cmd || ':' ||
+      coalesce(qual, '') || ':' || coalesce(with_check, '') FROM pg_policies WHERE schemaname = 'public'
+    UNION ALL SELECT 'fn:' || proname || ':' || md5(prosrc) FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+    UNION ALL SELECT 'col:' || table_name || '.' || column_name || ':' || data_type
+      FROM information_schema.columns WHERE table_schema = 'public'
+  ) t"
+grants_sql="SELECT count(*) FROM information_schema.role_table_grants WHERE grantee = 'societyos_app'"
+source_fp=$(sql -At -c "$fingerprint_sql")
+source_grants=$(sql -At -c "$grants_sql")
+# Fail if the fixture silently lost its policies, so the equality checks mean something.
+set -- $source_fp
+[ "$2" -gt 0 ] && [ "$3" -gt 0 ] && [ "$source_grants" -gt 0 ] || {
+  echo "Migrated schema has no policies, RLS tables or app grants: $source_fp / $source_grants" >&2
+  exit 1
+}
+
 object=$(sh infrastructure/scripts/backup-postgres.sh)
 sh infrastructure/scripts/backup-postgres.sh --fetch "$object" > "$work/backup.dump.gpg"
 if compose exec -T postgres pg_restore --list < "$work/backup.dump.gpg" >/dev/null 2>&1; then
@@ -135,6 +167,8 @@ sh infrastructure/scripts/restore-postgres.sh --scratch "$scratch" "$work/backup
 rows=$(docker exec "$scratch" psql -X -At -U restore -d scratch -c 'SELECT count(*) FROM backup_probe;')
 [ "$rows" = 3 ] || { echo "Expected 3 restored rows, got $rows" >&2; exit 1; }
 [ "$(sql -At -c 'SELECT count(*) FROM backup_probe;')" = 3 ]
+scratch_fp=$(docker exec "$scratch" psql -X -At -U restore -d scratch -c "$fingerprint_sql")
+[ "$scratch_fp" = "$source_fp" ] || { echo "Scratch restore changed the migrated schema: $scratch_fp != $source_fp" >&2; exit 1; }
 if sh infrastructure/scripts/restore-postgres.sh --scratch "$scratch" "$work/backup.dump" >/dev/null 2>&1; then
   echo 'Scratch restore reused an existing container' >&2
   exit 1
@@ -167,6 +201,31 @@ for bad in empty garbage truncated empty-db; do
 done
 [ "$(sql -At -c 'SELECT count(*) FROM backup_probe;')" = 3 ]
 echo 'PASS empty, garbage, truncated and tableless dumps are refused before any change'
+
+# Production restore: damage the database after the backup, then restore into a
+# cluster that lacks the app role. The restore must roll back completely and leave
+# api and web stopped. After the documented role script it must succeed.
+rls_table=$(sql -At -c "SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relrowsecurity ORDER BY 1 LIMIT 1")
+sql -q -c "INSERT INTO backup_probe VALUES (99); ALTER TABLE \"$rls_table\" DISABLE ROW LEVEL SECURITY; DROP OWNED BY societyos_app; DROP ROLE societyos_app;"
+damaged_fp=$(sql -At -c "$fingerprint_sql")
+[ "$damaged_fp" != "$source_fp" ]
+if message=$(CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh --production "$work/backup.dump" 2>&1); then
+  echo 'Production restore succeeded without the app role' >&2
+  exit 1
+fi
+case "$message" in *'rolled back'*) ;; *) printf 'Missing rollback message: %s\n' "$message" >&2; exit 1 ;; esac
+[ -z "$(running)" ] || { echo "Failed restore left services running: $(running)" >&2; exit 1; }
+[ "$(sql -At -c 'SELECT count(*) FROM backup_probe;')" = 4 ]
+[ "$(sql -At -c "$fingerprint_sql")" = "$damaged_fp" ] || { echo 'Failed restore was not rolled back' >&2; exit 1; }
+COMPOSE_FILE="$work/rendered.yml" APP_DB_PASSWORD_FILE="$work/app_password" \
+  sh infrastructure/scripts/setup-postgres-app-role.sh >/dev/null
+CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh --production "$work/backup.dump" >/dev/null
+[ "$(running)" = 'api web ' ] || { echo "Restore did not restart api and web: $(running)" >&2; exit 1; }
+[ "$(sql -At -c 'SELECT count(*) FROM backup_probe;')" = 3 ]
+restored_fp=$(sql -At -c "$fingerprint_sql")
+[ "$restored_fp" = "$source_fp" ] || { echo "Production restore changed the migrated schema: $restored_fp != $source_fp" >&2; exit 1; }
+[ "$(sql -At -c "$grants_sql")" = "$source_grants" ]
+echo 'PASS transactional production restore of the migrated schema with RLS and grants'
 
 # Expire only objects under the logical backup naming convention.
 stale=logical/societyos-20000101T000000Z-stale.dump.gpg
@@ -210,6 +269,29 @@ compose exec -T --user postgres postgres sh -ec '
   wal-g wal-push "$1"
   wal-g wal-push "$1"
 ' sh "$segment"
+# Base backup parts and WAL are stored as OpenPGP ciphertext, never as bare lz4.
+compose exec -T --user postgres postgres sh -ec '
+  export GNUPGHOME=$(mktemp -d)
+  trap '\''rm -rf "$GNUPGHOME"'\'' EXIT
+  encrypted() {
+    wal-g st cat "$1" | head -c 4096 > "$GNUPGHOME/head"
+    [ "$(wc -c < "$GNUPGHOME/head")" -gt 64 ] || return 1
+    [ "$(head -c 4 "$GNUPGHOME/head" | od -An -tx1 | tr -d " ")" != 04224d18 ] || return 1
+    gpg --batch --list-packets "$GNUPGHOME/head" 2>/dev/null | grep -q "pubkey enc packet"
+  }
+  if printf "plaintext" | gpg --batch --list-packets 2>/dev/null | grep -q "pubkey enc packet"; then
+    echo "Encryption probe accepts plaintext" >&2; exit 1
+  fi
+  objects=0
+  for dir in wal_005/ "basebackups_005/$1/tar_partitions/"; do
+    for name in $(wal-g st ls "$dir" | awk '\''$1 == "obj" {print $7}'\''); do
+      objects=$((objects + 1))
+      encrypted "$dir$name" || { echo "Stored object is not OpenPGP encrypted: $dir$name" >&2; exit 1; }
+    done
+  done
+  [ "$objects" -ge 3 ] || { echo "Too few archive objects checked: $objects" >&2; exit 1; }
+' sh "$base"
+echo 'PASS base backup and WAL objects in MinIO are OpenPGP ciphertext'
 network=$(docker network ls -q --filter "label=com.docker.compose.project=$COMPOSE_PROJECT_NAME" \
   --filter label=com.docker.compose.network=private)
 docker run -d --name "$pitr" --network "$network" \

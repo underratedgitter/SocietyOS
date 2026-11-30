@@ -448,6 +448,27 @@ COMPOSE_FILE=docker-compose.prod.yml
 45 2 * * * cd /opt/societyos && /bin/sh infrastructure/scripts/backup-postgres.sh --base >> /var/log/societyos-base-backup.log 2>&1
 ```
 
+#### Legacy plaintext dumps
+
+Earlier releases of `backup-postgres.sh` wrote unencrypted `*.dump` files to
+`$BACKUP_DIR` (default `./backups`) and pruned them there. The current jobs
+never read, upload or prune that directory, so the old files stay on the host
+as plaintext production data until you remove them. At cutover, on the host
+that ran the old script:
+
+1. Keep a legacy dump only if you still need it. Encrypt it to the backup
+   public key and upload it with the rest of your retained backups, for example
+   `gpg --batch --trust-model always --recipient "$KEY_UID" --output old.dump.gpg
+   --encrypt old.dump`, then confirm that `gpg --list-packets old.dump.gpg`
+   shows a public-key encrypted packet.
+2. Delete the plaintext files, for example
+   `find "$BACKUP_DIR" -name '*.dump' -type f -exec shred -u {} +`, and remove
+   the old cron entry that ran the previous script. `shred` cannot reach
+   copies on SSDs, copy-on-write filesystems or snapshots, so also expire host
+   and volume snapshots that captured the directory.
+3. Remove `BACKUP_DIR` from the deploy environment and confirm the directory is
+   empty.
+
 Take a logical backup before migrations. Run the [recovery drill](RUNBOOK.md#restore-and-disaster-recovery)
 with the escrowed key before go-live and after backup or schema changes.
 Keep configuration, application encryption keys and broker credentials in the
