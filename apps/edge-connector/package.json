@@ -10,14 +10,14 @@
     "test": "tsx --test test/*.test.ts"
   },
   "devDependencies": {
-    "@types/mssql": "^12.3.0",
-    "@types/node": "^26.6.6",
+    "@types/mssql": "^12.3.1",
+    "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "mssql": "^12.7.14",
+    "mssql": "^12.8.1",
     "mysql2": "^3.24.6",
     "pg": "^8.23.1"
   }
