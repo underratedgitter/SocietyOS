@@ -198,12 +198,13 @@ The API integration suite covers cookie sessions and refresh-token rotation, CSR
 The full stack (PostgreSQL, Redis, authenticated Mosquitto, API, web and Nginx) can be exercised locally through the preview overlay. Create [the Compose secret files and broker credentials](docs/DEPLOYMENT.md#1-configure-secrets) with throwaway values before starting the stack.
 
 ```bash
+export BACKUP_S3_URI=s3://preview-unused/preview
 docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml up -d --build
 docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml \
   exec -T api node_modules/.bin/tsx prisma/seed.ts
 ```
 
-Open <http://localhost>. The preview is for local verification only; production requires HTTPS and a managed database/broker per the deployment guide.
+Preview PostgreSQL runs stock PostgreSQL without WAL archiving, so it needs no backup key or S3 credentials, but Compose still requires `BACKUP_S3_URI` to be set to any placeholder. Open <http://localhost>. The preview is for local verification only; production requires HTTPS and a managed database/broker per the deployment guide.
 
 ## Deployment and operations
 

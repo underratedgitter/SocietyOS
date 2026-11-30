@@ -29,7 +29,9 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-societyos}
       POSTGRES_DB: ${POSTGRES_DB:-societyos}
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
-      WALG_S3_PREFIX: ${BACKUP_S3_URI:-}
+      # Required: Compose aborts instead of recreating a PostgreSQL container that
+      # would crash-loop in its entrypoint.
+      WALG_S3_PREFIX: ${BACKUP_S3_URI:?set BACKUP_S3_URI to s3://<bucket>/<cluster-prefix>}
       AWS_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
       AWS_REGION: ${BACKUP_S3_REGION:-us-east-1}
       AWS_S3_FORCE_PATH_STYLE: ${BACKUP_S3_PATH_STYLE:-false}

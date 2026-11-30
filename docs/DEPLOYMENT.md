@@ -420,9 +420,9 @@ the site over HTTPS.
 
    Use the same `COMPOSE_PROJECT_NAME` and ordered Compose files for deploys,
    backups and production restores. Export any overlay interpolation values
-   in the shell. Run these commands from the repository root. Local preview
-   uses the production PostgreSQL service and needs its own bucket/prefix, key
-   and credentials. MinIO in the [integration test](../infrastructure/tests/backup-restore.sh)
+   in the shell. Run these commands from the repository root. Compose aborts
+   if `BACKUP_S3_URI` is unset. The local preview overlay does not archive and
+   needs no backup key or credentials. MinIO in the [integration test](../infrastructure/tests/backup-restore.sh)
    supplies disposable fixtures for a local rehearsal.
 
 ### Schedule and verify backups
@@ -511,11 +511,12 @@ To exercise the real images locally without TLS, create the files in steps 1
 and 2 with throwaway credentials, then run the preview overlay.
 
 ```bash
+export BACKUP_S3_URI=s3://preview-unused/preview
 docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml \
   up -d --build
 docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml \
   exec -T api node_modules/.bin/tsx prisma/seed.ts
 ```
 
-The preview overlay sets `NODE_ENV=development`, lowers the HTTPS-only check and
+Preview PostgreSQL runs stock PostgreSQL without WAL archiving, so it needs no backup key or S3 credentials, but Compose still requires `BACKUP_S3_URI` to be set to any placeholder. The overlay also sets `NODE_ENV=development`, lowers the HTTPS-only check and
 mounts `apps/api/prisma/seed.ts` and `apps/api/src` for the preview seed. Never expose it publicly.
