@@ -89,13 +89,15 @@ paper. Capture the time of each entry and assign it a unique paper-log
 reference. Keep names, pass codes, and other personal information out of that
 reference. After recovery, open **Record outage entry** in the Guard Console and enter
 the actual local time and paper-log reference. Correct the workstation time
-zone first if it differs from the site's time zone. Society administrators can
-also use `POST /api/v1/societies/<societyId>/access-events/backfill` with an
+zone first if it differs from the site's time zone. Society administrators and guards can also
+use `POST /api/v1/societies/<societyId>/access-events/backfill` with an
 offset-qualified `occurredAt`, the `logReference`, and a UUID `requestId` reused
 for retries.
 
-Future entries and entries older than `ACCESS_BACKFILL_WINDOW_HOURS` (72 hours
-by default) are rejected. Verify the backfilled row in **Entry log** and its
+Entries more than two minutes in the future and entries older than
+`ACCESS_BACKFILL_WINDOW_HOURS` (72 hours by default) are rejected. An entry up to
+two minutes ahead, which workstation clock skew can cause, is recorded at the
+server time. Verify the backfilled row in **Entry log** and its
 `ACCESS_EVENT_BACKFILLED` audit entry. The record includes the operator, actual
 entry time, and import time. Backfill only paper entries missing from the
 ledger. The operation leaves gates and pass counts untouched.
