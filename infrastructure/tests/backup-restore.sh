@@ -14,6 +14,19 @@ if DRY_RUN=1 sh infrastructure/scripts/restore-postgres.sh --production missing.
   exit 1
 fi
 DRY_RUN=1 sh infrastructure/scripts/restore-postgres.sh --scratch backup-test missing.dump
+CONFIRM_RESTORE=yes DRY_RUN=1 sh infrastructure/scripts/restore-postgres.sh --production missing.dump > /dev/null
+# Old runbooks exported CONFIRM_RESTORE=yes without a mode flag. That must fail loudly.
+for args in 'missing.dump' '--scratch backup-test missing.dump'; do
+  # shellcheck disable=SC2086
+  if message=$(CONFIRM_RESTORE=yes DRY_RUN=1 sh infrastructure/scripts/restore-postgres.sh $args 2>&1); then
+    echo "CONFIRM_RESTORE=yes was accepted without --production: $args" >&2
+    exit 1
+  fi
+  case "$message" in
+    *'CONFIRM_RESTORE=yes'*'--production'*) ;;
+    *) printf 'Unclear CONFIRM_RESTORE error for "%s": %s\n' "$args" "$message" >&2; exit 1 ;;
+  esac
+done
 
 umask 077
 work=$(mktemp -d)
@@ -44,6 +57,31 @@ services:
       MINIO_ROOT_PASSWORD: backup-test-password
       MINIO_DEFAULT_BUCKETS: societyos-backups
     networks: [private]
+  # The production restore restarts api and web. Idle stand-ins keep the test
+  # off the application images while exercising the real stop and start.
+  api:
+    image: postgres:17.11-alpine3.24
+    build: !reset null
+    entrypoint: [sleep, infinity]
+    environment: !reset null
+    secrets: !reset null
+    depends_on: !override
+      postgres: {condition: service_healthy}
+    healthcheck: !override
+      test: [CMD, "true"]
+      interval: 1s
+      timeout: 1s
+      retries: 3
+  web:
+    image: postgres:17.11-alpine3.24
+    build: !reset null
+    entrypoint: [sleep, infinity]
+    environment: !reset null
+    healthcheck: !override
+      test: [CMD, "true"]
+      interval: 1s
+      timeout: 1s
+      retries: 3
 YAML
 cat > "$work/secrets.yml" <<YAML
 secrets:
@@ -68,7 +106,7 @@ docker run --rm --network none -v "$work:/fixture" --entrypoint sh "$image" -ec 
   gpg --batch --armor --export > /fixture/public.asc
   gpg --batch --armor --export-secret-keys > /fixture/private.asc
 '
-compose up -d --wait minio postgres
+compose up -d --wait minio postgres api web
 sql() { compose exec -T postgres psql -X -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" "$@"; }
 sql -q -c 'CREATE TABLE backup_probe (id int PRIMARY KEY); INSERT INTO backup_probe VALUES (1), (2), (3);'
 
@@ -93,6 +131,32 @@ if sh infrastructure/scripts/restore-postgres.sh --scratch "$scratch" "$work/bac
 fi
 
 echo 'PASS encrypted MinIO backup and isolated scratch restore (3 rows)'
+
+# Unusable archives must be refused before anything is stopped or restored.
+running() { compose ps --status running --services | grep -E '^(api|web)$' | sort | tr '\n' ' ' || true; }
+: > "$work/empty.dump"
+printf 'not a dump\n' > "$work/garbage.dump"
+head -c 300 "$work/backup.dump" > "$work/truncated.dump"
+compose exec -T postgres createdb -U "$POSTGRES_USER" empty_db
+compose exec -T postgres pg_dump -U "$POSTGRES_USER" -d empty_db --format=custom > "$work/empty-db.dump"
+compose exec -T postgres dropdb -U "$POSTGRES_USER" empty_db
+for bad in empty garbage truncated empty-db; do
+  if sh infrastructure/scripts/restore-postgres.sh --scratch "$scratch-bad" "$work/$bad.dump" >/dev/null 2>&1; then
+    echo "Scratch restore accepted a $bad dump" >&2
+    exit 1
+  fi
+  if docker inspect "$scratch-bad" >/dev/null 2>&1; then
+    echo "Scratch restore left a container behind after a $bad dump" >&2
+    exit 1
+  fi
+  if CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh --production "$work/$bad.dump" >/dev/null 2>&1; then
+    echo "Production restore accepted a $bad dump" >&2
+    exit 1
+  fi
+  [ "$(running)" = 'api web ' ] || { echo "Rejected $bad dump still stopped services: $(running)" >&2; exit 1; }
+done
+[ "$(sql -At -c 'SELECT count(*) FROM backup_probe;')" = 3 ]
+echo 'PASS empty, garbage, truncated and tableless dumps are refused before any change'
 
 # Expire only objects under the logical backup naming convention.
 stale=logical/societyos-20000101T000000Z-stale.dump.gpg

@@ -301,6 +301,7 @@ production `COMPOSE_FILE` list in deployment order and the same
    ```bash
    umask 077
    gpg --output recovery.dump --decrypt backup.dump.gpg
+   test -s recovery.dump && pg_restore --list recovery.dump | grep -q ' TABLE '
    sh infrastructure/scripts/restore-postgres.sh --scratch societyos-drill recovery.dump
    docker exec -it societyos-drill psql -U restore -d scratch
    ```
@@ -322,7 +323,10 @@ production `COMPOSE_FILE` list in deployment order and the same
    docker compose --env-file /dev/null up -d --wait
    ```
 
-   The script checks the archive, stops `api` and `web`, and restores archive
+   `CONFIRM_RESTORE=yes` only confirms the restore. Without `--production` the
+   script refuses to run, so older runbooks that omit the flag fail instead of
+   restoring. The script checks the archive with `pg_restore --list` and refuses
+   empty, truncated and tableless dumps. It then stops `api` and `web`, and restores archive
    objects in a single transaction with `--clean --if-exists`. Objects absent
    from the archive can remain in an existing database. Use a fresh database
    for disaster recovery or schema rollback that needs an exact schema. If

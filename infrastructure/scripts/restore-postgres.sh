@@ -16,6 +16,11 @@ case "${1:-}" in
     shift
     ;;
 esac
+# Older runbooks selected the production restore with CONFIRM_RESTORE=yes alone.
+if [ "$production" = false ] && [ "${CONFIRM_RESTORE:-}" = yes ]; then
+  echo 'CONFIRM_RESTORE=yes no longer selects a production restore. Pass --production to restore the live database, or unset CONFIRM_RESTORE for a scratch restore.' >&2
+  exit 1
+fi
 [ "$#" -eq 1 ] || usage
 if [ "$production" = false ]; then
   case "$scratch" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) usage ;; esac
@@ -36,8 +41,22 @@ case "${DRY_RUN:-}" in
 esac
 [ -s "$1" ] && [ -f "$1" ] || { echo "Missing or empty dump: $1" >&2; exit 1; }
 
+# $@ is the command prefix that runs pg_restore inside the target container.
+# A truncated or empty-database archive must never reach --clean.
+verify_dump() {
+  if ! toc=$("$@" pg_restore --list < "$dump"); then
+    echo "Not a readable PostgreSQL custom-format dump: $dump" >&2
+    return 1
+  fi
+  if ! printf '%s\n' "$toc" | grep -q ' TABLE '; then
+    echo "Dump contains no tables, so it is empty or truncated: $dump" >&2
+    return 1
+  fi
+}
+dump=$1
+
 if [ "$production" = true ]; then
-  compose exec -T postgres pg_restore --list < "$1" >/dev/null
+  verify_dump compose exec -T postgres || exit 1
   compose stop api web
   if ! compose exec -T postgres sh -ec 'exec pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
     --clean --if-exists --no-owner --single-transaction --exit-on-error' < "$1"; then
@@ -64,6 +83,7 @@ for attempt in $(seq 1 60); do
   fi
   sleep 1
 done
+verify_dump docker exec -i "$container" || exit 1
 docker exec -i "$container" pg_restore -U restore -d scratch \
   --no-owner --no-privileges --single-transaction --exit-on-error < "$1"
 trap - EXIT
