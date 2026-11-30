@@ -73,6 +73,7 @@ export function parseOfflineConfig(raw: unknown, env: NodeJS.ProcessEnv): Offlin
     }
     const releaseOnFireAlarm = flag(point.releaseOnFireAlarm, false, `${key}.releaseOnFireAlarm`, invalid);
     if (releaseOnFireAlarm && direction !== 'ENTRY') return invalid(`${key}.releaseOnFireAlarm`);
+    if (releaseOnFireAlarm && !fireInput) return invalid(`${key}.releaseOnFireAlarm requires offline.fireInput`);
     const relay = point.relay === undefined ? undefined : parseRelay(point.relay, at(`${key}.relay`));
     if (relay) {
       const address = relay.type === 'HTTP' ? relay.url : JSON.stringify([relay.host, relay.port, relay.unitId, relay.coil]);
@@ -80,6 +81,7 @@ export function parseOfflineConfig(raw: unknown, env: NodeJS.ProcessEnv): Offlin
       relays.add(address);
     }
     if (point.requestToExit !== undefined && direction !== 'EXIT') return invalid(`${key}.requestToExit`);
+    if (point.requestToExit !== undefined && mode !== 'FAIL_SAFE') return invalid(`${key}.requestToExit requires a FAIL_SAFE exit`);
     if (point.obstructionInput !== undefined && !relay) return invalid(`${key}.obstructionInput requires a hardware relay`);
     const requestToExit = point.requestToExit === undefined ? undefined : parseContact(point.requestToExit, at(`${key}.requestToExit`));
     const obstructionInput = point.obstructionInput === undefined ? undefined : parseContact(point.obstructionInput, at(`${key}.obstructionInput`));

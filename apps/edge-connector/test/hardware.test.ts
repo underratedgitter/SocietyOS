@@ -28,7 +28,12 @@ test('validates local hardware config, defaults entry release off, and retains t
   const parse = (accessPoints: unknown[], overrides: Record<string, unknown> = {}) =>
     parseOfflineConfig({ ...rawConfig, accessPoints, ...overrides }, env);
   assert.equal(parse([point]).points[0]?.releaseOnFireAlarm, false);
-  assert.equal(parse([{ ...point, releaseOnFireAlarm: true }]).points[0]?.releaseOnFireAlarm, true);
+  const fireInput = { host: relay.host, unitId: 1, address: 0 };
+  assert.equal(parse([{ ...point, releaseOnFireAlarm: true }], { fireInput }).points[0]?.releaseOnFireAlarm, true);
+  assert.throws(() => parse([{ ...point, releaseOnFireAlarm: true }]), /releaseOnFireAlarm requires offline\.fireInput/);
+  const exitPoint = { id: exit, direction: 'EXIT', requestToExit: { host: relay.host, unitId: 1, address: 1 } };
+  assert.equal(parse([exitPoint], { actuatorPort: 9002 }).points[0]?.requestToExit?.address, 1);
+  assert.throws(() => parse([{ ...exitPoint, mode: 'FAIL_SECURE' }], { actuatorPort: 9002 }), /requestToExit requires a FAIL_SAFE exit/);
   assert.throws(() => parse([{ ...point, releaseOnFireAlarm: 'true' }]), /releaseOnFireAlarm/);
   assert.throws(() => parse([{ ...point, releaseOnFireAlarm: null }]), /releaseOnFireAlarm/);
   assert.throws(() => parse([{ ...point, direction: 'EXIT', releaseOnFireAlarm: true }]), /releaseOnFireAlarm/);
