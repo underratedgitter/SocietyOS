@@ -7,6 +7,7 @@ import { AuthedRequest } from '../auth/jwt-auth.guard';
 import { CredentialType, Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { AppException } from '../common/app.exception';
+import { MqttService } from './mqtt.service';
 
 const DEVICE_EVENT_TYPES = [
   'COMMAND_RECEIVED',
@@ -17,6 +18,33 @@ const DEVICE_EVENT_TYPES = [
   'TAMPER',
   'FAULT',
 ] as const;
+
+type EdgeAlertType = 'EDGE_LOCAL_AUDIT_ERROR' | 'EDGE_LOCAL_OUTPUT_ERROR' | 'EDGE_CLOCK_ERROR' | 'EDGE_OFFLINE_EVENTS_REJECTED';
+const EDGE_ALERT_INTERVAL_MS = 60 * 60_000;
+
+/** Call under the device-sync transaction lock so concurrent health and replay requests share the throttle. */
+async function recordEdgeAlerts(
+  tx: Prisma.TransactionClient,
+  deviceId: string,
+  societyId: string,
+  faults: ReadonlyMap<EdgeAlertType, Prisma.InputJsonObject>,
+): Promise<void> {
+  if (!faults.size) return;
+  const recent = await tx.securityAlert.findMany({
+    where: {
+      societyId,
+      type: { in: [...faults.keys()] },
+      createdAt: { gte: new Date(Date.now() - EDGE_ALERT_INTERVAL_MS) },
+      detail: { path: ['deviceId'], equals: deviceId },
+    },
+    select: { type: true },
+  });
+  const reported = new Set(recent.map(({ type }) => type));
+  const data = [...faults].filter(([type]) => !reported.has(type)).map(([type, detail]) => ({
+    societyId, type, severity: 'WARNING', detail: { ...detail, deviceId },
+  }));
+  if (data.length) await tx.securityAlert.createMany({ data });
+}
 
 export class QueuedOfflineEventDto {
   @IsInt()
@@ -98,7 +126,7 @@ export class DeviceEventDto {
 @Controller('device-api')
 @UseGuards(DeviceAuthGuard)
 export class DeviceApiController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly mqtt: MqttService) {}
 
   @Get('me')
   me(@Req() req: AuthedRequest) {
@@ -121,23 +149,36 @@ export class DeviceApiController {
 
   @Post('health')
   async health(@Req() req: AuthedRequest, @Body() dto: DeviceHealthDto) {
-    const payloadSize = JSON.stringify(dto.meta ?? {}).length;
+    const meta = dto.meta ?? {};
+    const payloadSize = JSON.stringify(meta).length;
     if (payloadSize > 4096) throw AppException.unprocessable('PAYLOAD_TOO_LARGE', 'Health metadata is too large');
-    await this.prisma.$transaction([
-      this.prisma.deviceHealthLog.create({
+    const { id: deviceId, societyId } = req.device!;
+    const faults = new Map<EdgeAlertType, Prisma.InputJsonObject>();
+    if (meta.localAuditError === true) faults.set('EDGE_LOCAL_AUDIT_ERROR', {});
+    if (meta.localOutputError === true) faults.set('EDGE_LOCAL_OUTPUT_ERROR', {});
+    if (meta.clockError === true) faults.set('EDGE_CLOCK_ERROR', {});
+    if (typeof meta.rejected === 'number' && Number.isSafeInteger(meta.rejected) && meta.rejected > 0) {
+      faults.set('EDGE_OFFLINE_EVENTS_REJECTED', { rejectedCount: meta.rejected });
+    }
+    await this.prisma.$transaction(async (tx) => {
+      if (faults.size) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('device-sync'), hashtext(${deviceId}))`;
+        await recordEdgeAlerts(tx, deviceId, societyId, faults);
+      }
+      await tx.deviceHealthLog.create({
         data: {
-          deviceId: req.device!.id,
+          deviceId,
           online: dto.online,
           uptimeS: dto.uptimeS,
           rssi: dto.rssi,
-          meta: (dto.meta ?? {}) as never,
+          meta: meta as Prisma.InputJsonObject,
         },
-      }),
-      this.prisma.device.update({
-        where: { id: req.device!.id },
+      });
+      await tx.device.update({
+        where: { id: deviceId },
         data: { lastSeenAt: new Date() },
-      }),
-    ]);
+      });
+    });
     return { ok: true, serverTime: new Date().toISOString() };
   }
 
@@ -228,6 +269,7 @@ export class DeviceApiController {
     let syncedCount = 0;
     let duplicateCount = 0;
     const rejectedSequences: number[] = [];
+    const faults = new Map<EdgeAlertType, Prisma.InputJsonObject>();
     const now = new Date();
     const seenSequencesInBatch = new Set<number>();
 
@@ -283,21 +325,11 @@ export class DeviceApiController {
         const credType: CredentialType | null =
           ev.credentialType === 'PIN' || ev.credentialType === 'QR' ? ev.credentialType : null;
         const requestedAt = new Date(ev.timestamp);
-        let validTime = !isNaN(requestedAt.getTime()) ? requestedAt : now;
-        let clockDriftDetected = false;
-        let driftMs = 0;
-
-        if (!isNaN(requestedAt.getTime())) {
-          driftMs = requestedAt.getTime() - now.getTime();
-          // Future clock drift (> 60s ahead) is clamped to server time to prevent audit log corruption
-          if (driftMs > 60_000) {
-            clockDriftDetected = true;
-            validTime = now;
-          } else if (driftMs < -30 * 86400_000) {
-            // Extreme past drift (> 30 days) is flagged
-            clockDriftDetected = true;
-          }
-        }
+        const invalidTimestamp = Number.isNaN(requestedAt.getTime());
+        const driftMs = invalidTimestamp ? 0 : requestedAt.getTime() - now.getTime();
+        // Clamp future drift for ledger chronology. Older timestamps may be legitimate buffered events.
+        const validTime = invalidTimestamp || driftMs > 60_000 ? now : requestedAt;
+        const clockDriftDetected = invalidTimestamp || driftMs > 60_000 || driftMs < -30 * 86400_000;
 
         // Atomically reserve the device event sequence BEFORE creating access events or updating pass usage
         await tx.$executeRaw`SAVEPOINT dev_ev_ins`;
@@ -372,6 +404,9 @@ export class DeviceApiController {
           },
         });
 
+        if (clockDriftDetected && !faults.has('EDGE_CLOCK_ERROR')) {
+          faults.set('EDGE_CLOCK_ERROR', { sequence: ev.sequence, driftMs, invalidTimestamp });
+        }
         let passUseConflict = ev.reasonCode === 'OFFLINE_USE_LIMIT' && ev.decision === 'DENIED';
         if (ev.decision === 'AUTHORIZED' && ownedPass) {
           // Guard at the atomic write: parallel online/offline redemptions cannot
@@ -408,6 +443,8 @@ export class DeviceApiController {
         syncedCount++;
       }
 
+      if (rejectedSequences.length) faults.set('EDGE_OFFLINE_EVENTS_REJECTED', { rejectedCount: rejectedSequences.length });
+      await recordEdgeAlerts(tx, deviceId, societyId, faults);
       await tx.device.update({
         where: { id: deviceId },
         data: { lastSeenAt: now },
@@ -595,6 +632,7 @@ export class DeviceApiController {
       serverTime: now.toISOString(),
       societyId,
       deviceId,
+      mqttConnected: this.mqtt.connected,
       assignedAccessPoints: apIds,
       accessPoints: device?.accessPoints.map(({ accessPoint }) => accessPoint) ?? [],
       policy: {

@@ -17,7 +17,11 @@ export function offlineCloud(http: HttpClient, baseUrl: string, config: OfflineC
       }
       if (res.status !== 200) throw new Error(`edge-sync failed with HTTP ${res.status}`);
       try {
-        return parseSnapshot(res.json, config.deviceId);
+        const snapshot = parseSnapshot(res.json, config.deviceId);
+        if (!isRecord(res.json) || (res.json.mqttConnected !== undefined && typeof res.json.mqttConnected !== 'boolean')) {
+          throw new Error('invalid MQTT readiness');
+        }
+        return { ...snapshot, mqttConnected: res.json.mqttConnected ?? true };
       } catch {
         throw new SnapshotRejected('cloud returned an invalid offline snapshot');
       }

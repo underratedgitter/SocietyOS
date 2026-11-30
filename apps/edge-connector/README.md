@@ -27,7 +27,7 @@ Do not trust any table or column that is not marked confirmed. Anything unverifi
 
 ## Install
 
-Requires Node 22+ and `pnpm` (or run from a built checkout).
+The workspace requires Node.js 22 or later and `pnpm`. The connector image uses Node.js 26. Use Node.js 26 when running offline gate control directly on a host.
 
 ```
 pnpm install --frozen-lockfile

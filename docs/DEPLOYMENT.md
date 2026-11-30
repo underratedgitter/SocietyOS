@@ -441,6 +441,13 @@ Point your uptime monitor at `/healthz` and an alert at `/api/v1/readyz`
 returning non-200. A `degraded` broker or Redis shows up in `readyz` and should
 page only if gate verification is affected.
 
+For offline-enabled gate readers, update the API before the edge connector so
+its authenticated snapshot includes MQTT readiness. Monitor the connector's
+health logs and the admin Security Alerts view for output, audit, clock and
+offline replay faults. These alerts describe the controller's reports and API
+replay results. See [Edge offline gate control](EDGE_OFFLINE.md) for alert names
+and commissioning checks.
+
 ## Scaling limits
 
 The pilot stack is deliberately single-instance:

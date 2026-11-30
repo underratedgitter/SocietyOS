@@ -38,7 +38,8 @@ export class OfflineJournal {
           sequence INTEGER PRIMARY KEY AUTOINCREMENT CHECK (sequence <= 2147483647),
           payload TEXT NOT NULL,
           consumed_pass TEXT,
-          rejected INTEGER NOT NULL DEFAULT 0
+          rejected INTEGER NOT NULL DEFAULT 0,
+          awaiting_output INTEGER NOT NULL DEFAULT 0
         );
         CREATE INDEX IF NOT EXISTS event_pass ON event(consumed_pass);
       `);
@@ -46,6 +47,13 @@ export class OfflineJournal {
       if (this.db.prepare('SELECT device_id FROM controller WHERE id = 1').get()?.device_id !== deviceId) {
         throw new Error('offline journal belongs to another controller');
       }
+      if (!this.db.prepare('PRAGMA table_info(event)').all().some(({ name }) => name === 'awaiting_output')) {
+        this.db.exec('ALTER TABLE event ADD COLUMN awaiting_output INTEGER NOT NULL DEFAULT 0');
+      }
+      // After a crash the gate may have opened. Preserve the reservation and mark the outcome uncertain.
+      this.db.exec(`UPDATE event
+        SET awaiting_output = 0, payload = json_set(payload, '$.reasonCode', 'OFFLINE_OUTPUT_UNCONFIRMED')
+        WHERE awaiting_output = 1`);
     } catch (error) {
       this.db.close();
       throw error;
@@ -64,12 +72,13 @@ export class OfflineJournal {
     }
   }
 
-  private append(event: NewEvent): void {
-    this.db.prepare('INSERT INTO event(payload, consumed_pass) VALUES (?, ?)')
-      .run(JSON.stringify(event), event.decision === 'AUTHORIZED' ? event.passId ?? null : null);
+  private append(event: NewEvent, awaitingOutput = false): number {
+    const { lastInsertRowid } = this.db.prepare('INSERT INTO event(payload, consumed_pass, awaiting_output) VALUES (?, ?, ?)')
+      .run(JSON.stringify(event), event.decision === 'AUTHORIZED' ? event.passId ?? null : null, Number(awaitingOutput));
+    return Number(lastInsertRowid);
   }
 
-  record(event: NewEvent, remainingUses?: number): Decision {
+  record(event: NewEvent, remainingUses: number | undefined, trackOutput: boolean): { decision: Decision; outputSequence?: number } {
     return this.transaction(() => {
       if (remainingUses !== undefined && event.passId) {
         const reserved = this.db.prepare('SELECT COUNT(*) AS n FROM event WHERE consumed_pass = ?').get(event.passId);
@@ -77,9 +86,20 @@ export class OfflineJournal {
           event = { ...event, decision: 'DENIED', reasonCode: 'OFFLINE_USE_LIMIT' };
         }
       }
-      this.append(event);
-      return { decision: event.decision, reasonCode: event.reasonCode };
+      const awaitingOutput = trackOutput && event.decision === 'AUTHORIZED';
+      const sequence = this.append(event, awaitingOutput);
+      return { decision: { decision: event.decision, reasonCode: event.reasonCode }, outputSequence: awaitingOutput ? sequence : undefined };
     });
+  }
+
+  finishOutput(sequence: number, acknowledged: boolean): void {
+    if (acknowledged) {
+      this.db.prepare('UPDATE event SET awaiting_output = 0 WHERE sequence = ?').run(sequence);
+    } else {
+      this.db.prepare(`UPDATE event SET awaiting_output = 0, consumed_pass = NULL,
+        payload = json_set(payload, '$.decision', 'DENIED', '$.reasonCode', 'OFFLINE_OUTPUT_FAILED')
+        WHERE sequence = ?`).run(sequence);
+    }
   }
 
   emergencyHeld(): boolean {
@@ -94,7 +114,7 @@ export class OfflineJournal {
   }
 
   pending(): JournalEvent[] {
-    return this.db.prepare('SELECT sequence, payload FROM event WHERE rejected = 0 ORDER BY sequence LIMIT 50')
+    return this.db.prepare('SELECT sequence, payload FROM event WHERE rejected = 0 AND awaiting_output = 0 ORDER BY sequence LIMIT 50')
       .all().map((row) => ({
         ...JSON.parse(String(row.payload)) as NewEvent,
         sequence: Number(row.sequence),

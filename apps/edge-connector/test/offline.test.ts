@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -9,6 +10,7 @@ import { OfflineController, type OfflineCloud } from '../src/offline/controller'
 import { parseOfflineConfig, type OfflineConfig } from '../src/offline/config';
 import { OfflineJournal } from '../src/offline/journal';
 import { SnapshotStore, type Snapshot } from '../src/offline/snapshot';
+import { offlineCloud, startLocalInput } from '../src/offline/transport';
 import { createLogger } from '../src/log';
 import { runSources } from '../src/runner';
 
@@ -49,13 +51,16 @@ function fixture(t: TestContext) {
   const cache = new SnapshotStore(join(dir, 'cache'), config.deviceToken, deviceId);
   const applied = new Set<number>();
   const motions: string[] = [];
-  const health: unknown[] = [];
+  const health: Record<string, unknown>[] = [];
   let reachable = true;
+  let mqttConnected = true;
+  let clockOffsetMs = 0;
+  let output: () => Promise<void> = async () => {};
   let loseResponse = false;
   const cloud: OfflineCloud = {
     snapshot: async () => {
       if (!reachable) throw new Error('link down');
-      return { ...snapshot, serverTime: new Date().toISOString() };
+      return { ...snapshot, serverTime: new Date(Date.now() + clockOffsetMs).toISOString(), mqttConnected };
     },
     replay: async (events) => {
       let syncedCount = 0;
@@ -70,6 +75,7 @@ function fixture(t: TestContext) {
   };
   const build = () => new OfflineController(config, cloud, cache, journal, async (id, command) => {
     motions.push(`${id} ${command}`);
+    await output();
   }, createLogger('offline-test'), Date.now);
   let controller = build();
   t.after(() => { journal.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -78,6 +84,9 @@ function fixture(t: TestContext) {
     get journal() { return journal; },
     cacheFile: join(dir, 'cache'), cache, applied, health, motions,
     reachable(value: boolean) { reachable = value; },
+    mqtt(value: boolean) { mqttConnected = value; },
+    clockOffset(value: number) { clockOffsetMs = value; },
+    output(handler: () => Promise<void>) { output = handler; },
     loseResponse(value: boolean) { loseResponse = value; },
     restart() { journal.close(); journal = new OfflineJournal(file, deviceId); controller = build(); },
     async disconnect() { await controller.poll(); reachable = false; t.mock.timers.tick(30_000); await assert.rejects(() => controller.poll(), /link down/); },
@@ -154,6 +163,55 @@ test('a durable journal reserves use before opening, including across credential
   assert.equal((await f.controller.verify(entry, 'QR', hash('qr'))).reasonCode, 'OFFLINE_USE_LIMIT');
 });
 
+test('failed /verify actuation audits a denial and releases the single-use pass', async (t) => {
+  const f = fixture(t);
+  await f.disconnect();
+  const portProbe = createServer();
+  await new Promise<void>((resolve) => portProbe.listen(0, '127.0.0.1', resolve));
+  const address = portProbe.address();
+  assert(address && typeof address !== 'string');
+  await new Promise<void>((resolve, reject) => portProbe.close((error) => error ? reject(error) : resolve()));
+  const close = await startLocalInput({ ...config, listenPort: address.port }, f.controller, createLogger('offline-test'));
+  t.after(close);
+  const verify = () => fetch(`http://127.0.0.1:${address.port}/verify`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${config.localSecret}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ accessPointId: entry, kind: 'PIN', credentialHash: hash('123456') }),
+  });
+  f.output(async () => {
+    throw new Error('actuator unavailable');
+  });
+  assert.equal((await verify()).status, 503);
+  assert.deepEqual(f.journal.pending().map(({ decision, reasonCode }) => ({ decision, reasonCode })), [
+    { decision: 'DENIED', reasonCode: 'OFFLINE_OUTPUT_FAILED' },
+  ]);
+  f.output(async () => {});
+  assert.deepEqual(await (await verify()).json(), { decision: 'AUTHORIZED', reasonCode: 'OFFLINE_VISITOR' });
+  assert.deepEqual(await (await verify()).json(), { decision: 'DENIED', reasonCode: 'OFFLINE_USE_LIMIT' });
+});
+
+test('cloud replay cannot consume a visitor use while local actuation is in flight', async (t) => {
+  const f = fixture(t);
+  await f.disconnect();
+  let notifyStarted!: () => void;
+  let failOutput!: (error: Error) => void;
+  const started = new Promise<void>((resolve) => { notifyStarted = resolve; });
+  const output = new Promise<void>((_resolve, reject) => { failOutput = reject; });
+  f.output(() => { notifyStarted(); return output; });
+  const verify = f.controller.verify(entry, 'PIN', hash('123456'));
+  const failure = assert.rejects(verify, /output not acknowledged/);
+  await started;
+  f.reachable(true);
+  try {
+    await f.controller.poll();
+    assert.equal(f.applied.size, 0);
+  } finally {
+    failOutput(new Error('actuator unavailable'));
+    await failure;
+  }
+  assert.equal(f.journal.pending()[0]?.reasonCode, 'OFFLINE_OUTPUT_FAILED');
+});
+
 test('journal commits survive a process killed before closing SQLite', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'edge-journal-crash-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -207,6 +265,41 @@ test('cloud loss crosses the configured threshold and recovery reports the outag
   assert.match(JSON.stringify(f.health.at(-1)), /lastOutageMs/);
 });
 
+test('MQTT loss uses local policy while HTTPS still works and recovers when MQTT returns', async (t) => {
+  const f = fixture(t);
+  await f.controller.poll();
+  const startup = await f.controller.verify(entry, 'PIN', hash('123456'));
+  assert.equal(startup.reasonCode, 'USE_CLOUD');
+  f.mqtt(false);
+  await f.controller.poll();
+  assert.equal(f.controller.state, 'OFFLINE');
+  assert.equal((await f.controller.verify(exit)).reasonCode, 'OFFLINE_FAIL_SAFE_EXIT');
+  assert.equal((await f.controller.verify(exit2)).decision, 'DENIED');
+  assert.equal((await f.controller.verify(entry, 'PIN', hash('invalid'))).decision, 'DENIED');
+  assert.equal((await f.controller.verify(entry, 'PIN', hash('123456'))).reasonCode, 'OFFLINE_VISITOR');
+  await f.controller.poll();
+  assert(f.applied.size > 0);
+  f.mqtt(true);
+  await f.controller.poll();
+  assert.equal(f.controller.state, 'ONLINE');
+  assert.equal((await f.controller.verify(entry, 'PIN', hash('123456'))).reasonCode, 'USE_CLOUD');
+});
+
+test('edge snapshot transport carries MQTT readiness to the controller', async () => {
+  const cloud = offlineCloud({ request: async () => ({ status: 200, headers: {}, json: { ...snapshot, mqttConnected: false } }) },
+    'https://cloud.invalid', config);
+  assert.equal((await cloud.snapshot()).mqttConnected, false);
+});
+
+test('clock skew is reported to the API even when the snapshot cannot be installed', async (t) => {
+  const f = fixture(t);
+  await f.controller.poll();
+  f.clockOffset(60_001);
+  await assert.rejects(() => f.controller.poll(), /clock differs from cloud/);
+  assert.deepEqual(f.cache.load()?.credentials, []);
+  assert.equal(f.health.at(-1)?.clockError, true);
+});
+
 test('config defaults to 30 seconds, 24 hours and the policy for each point direction', () => {
   const raw = {
     deviceId, deviceTokenEnv: 'TEST_TOKEN', localSecretEnv: 'TEST_LOCAL', listenPort: 9001, actuatorPort: 9002,
@@ -227,7 +320,7 @@ test('warns when maxCacheAgeHours exceeds 72 hours', (t) => {
   t.after(() => { journal.close(); rmSync(dir, { recursive: true, force: true }); });
   const warnings: string[] = [];
   const cloud: OfflineCloud = {
-    snapshot: async () => snapshot,
+    snapshot: async () => ({ ...snapshot, mqttConnected: true }),
     replay: async () => ({ syncedCount: 0, duplicateCount: 0, rejectedSequences: [] }),
     health: async () => {},
   };
