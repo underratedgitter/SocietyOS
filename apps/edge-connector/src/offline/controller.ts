@@ -14,6 +14,8 @@ export interface OfflineCloud {
 }
 
 export class SnapshotRejected extends Error {}
+/** A close or release that local safety inputs (fire, obstruction) refused. It is not an output fault. */
+export class ReleaseBlocked extends Error {}
 
 const denied = (reasonCode: string): Decision => ({ decision: 'DENIED', reasonCode });
 const allowed = (reasonCode: string): Decision => ({ decision: 'AUTHORIZED', reasonCode });
@@ -29,7 +31,7 @@ export class OfflineController {
   private held: boolean;
   private heldDurably: boolean;
   private auditError = false;
-  private outputError = false;
+  private readonly failedOutputs = new Set<string>();
   private readonly pendingMotions = new Map<string, Promise<void>>();
   private lastWall = Date.now();
   private readonly delivered = new Map<string, Motion>();
@@ -109,7 +111,7 @@ export class OfflineController {
       await this.cloud.health({
         edgeState: this.state, ...journal?.counts(), lastOutageMs: this.lastOutageMs,
         cacheAgeMs: Date.now() - Date.parse(snapshot.serverTime), emergencyHeld: this.held,
-        localAuditError: this.auditError, localOutputError: this.outputError,
+        localAuditError: this.auditError, localOutputError: this.failedOutputs.size > 0,
       });
       this.lastHealthAt = this.elapsed();
       this.lastOutageMs = undefined;
@@ -224,10 +226,15 @@ export class OfflineController {
     this.pendingMotions.set(id, next);
     try {
       await next;
-    } catch {
+      this.failedOutputs.delete(id);
+    } catch (error) {
       if (command !== 'OPEN') this.delivered.delete(id);
-      this.outputError = true;
-      this.log.error('local gate output not acknowledged', { accessPointId: id, command });
+      if (error instanceof ReleaseBlocked) {
+        this.log.warn('local gate release blocked by a safety input', { accessPointId: id, command });
+      } else {
+        this.failedOutputs.add(id);
+        this.log.error('local gate output not acknowledged', { accessPointId: id, command });
+      }
       throw new Error('local gate output not acknowledged');
     } finally {
       if (this.pendingMotions.get(id) === next) this.pendingMotions.delete(id);

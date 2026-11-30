@@ -5,7 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { OfflineController, type OfflineCloud } from '../src/offline/controller';
+import { OfflineController, ReleaseBlocked, type OfflineCloud } from '../src/offline/controller';
 import { parseOfflineConfig, type OfflineConfig } from '../src/offline/config';
 import { OfflineJournal } from '../src/offline/journal';
 import { SnapshotStore, type Snapshot } from '../src/offline/snapshot';
@@ -49,7 +49,9 @@ function fixture(t: TestContext, pointConfig = config) {
   const cache = new SnapshotStore(join(dir, 'cache'), config.deviceToken, deviceId);
   const applied = new Set<number>();
   const motions: string[] = [];
-  const health: unknown[] = [];
+  const health: Record<string, unknown>[] = [];
+  const failing = new Set<string>();
+  const blocked = new Set<string>();
   let reachable = true;
   let loseResponse = false;
   const cloud: OfflineCloud = {
@@ -69,6 +71,8 @@ function fixture(t: TestContext, pointConfig = config) {
     health: async (meta) => { health.push(meta); },
   };
   const build = () => new OfflineController(pointConfig, cloud, cache, journal, async (id, command) => {
+    if (failing.has(id)) throw new Error('relay offline');
+    if (blocked.has(id)) throw new ReleaseBlocked('release blocked');
     motions.push(`${id} ${command}`);
   }, createLogger('offline-test'), Date.now);
   let controller = build();
@@ -76,7 +80,13 @@ function fixture(t: TestContext, pointConfig = config) {
   return {
     get controller() { return controller; },
     get journal() { return journal; },
-    cacheFile: join(dir, 'cache'), cache, applied, health, motions,
+    cacheFile: join(dir, 'cache'), cache, applied, health, motions, failing, blocked,
+    async outputError() {
+      reachable = true;
+      t.mock.timers.tick(60_000);
+      await controller.poll();
+      return health.at(-1)?.localOutputError;
+    },
     reachable(value: boolean) { reachable = value; },
     loseResponse(value: boolean) { loseResponse = value; },
     restart() { journal.close(); journal = new OfflineJournal(file, deviceId); controller = build(); },
@@ -159,6 +169,20 @@ test('emergency releases opted-in entry points across restart without admitting 
   assert.deepEqual(f.motions.slice(4), [`${entry} HOLD_OPEN`, `${exit} HOLD_OPEN`, `${exit2} HOLD_OPEN`]);
   await f.controller.emergency(false);
   assert.deepEqual(f.motions.slice(7), [`${entry} RELEASE_HOLD`, `${exit} RELEASE_HOLD`, `${exit2} RELEASE_HOLD`]);
+});
+
+test('output errors clear on a later successful motion, per point, and blocked releases are not output errors', async (t) => {
+  const f = fixture(t);
+  assert.equal(await f.outputError(), false);
+  f.failing.add(exit);
+  await assert.rejects(f.controller.emergency(true), /local emergency output failed/);
+  assert.equal(await f.outputError(), true, 'a success on another point does not mask the failure');
+  f.failing.clear();
+  await f.controller.restoreEgress();
+  assert.equal(await f.outputError(), false);
+  f.blocked.add(exit);
+  await assert.rejects(f.controller.emergency(false), /local emergency output failed/);
+  assert.equal(await f.outputError(), false, 'a release blocked by fire or obstruction is not an output fault');
 });
 
 test('a durable journal reserves use before opening, including across credentials, restart and concurrent requests', async (t) => {

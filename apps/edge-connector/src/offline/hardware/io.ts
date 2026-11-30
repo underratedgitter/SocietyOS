@@ -1,7 +1,7 @@
 import type { Source } from '../../ingest';
 import type { Logger } from '../../log';
 import type { OfflineConfig } from '../config';
-import type { Actuator } from '../controller';
+import { type Actuator, ReleaseBlocked } from '../controller';
 import { Contact, INPUT_POLL_MS } from './contacts';
 import { OUTPUT_TICK_MS, Relay } from './relay';
 
@@ -37,7 +37,7 @@ export function createHardwareIo(config: OfflineConfig, fallback: Actuator, log:
   const actuate: Actuator = (id, command) => {
     const relay = relays.get(id);
     if (relay) return relay.command(command);
-    if (command === 'RELEASE_HOLD' && fireBlocksClose()) return Promise.reject(new Error('release blocked by fire input'));
+    if (command === 'RELEASE_HOLD' && fireBlocksClose()) return Promise.reject(new ReleaseBlocked('release blocked by fire input'));
     return fallback(id, command);
   };
 

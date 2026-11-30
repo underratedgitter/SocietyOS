@@ -1,4 +1,4 @@
-import type { Motion } from '../controller';
+import { type Motion, ReleaseBlocked } from '../controller';
 import type { RelayConfig } from './config';
 import { writeCoil } from './modbus';
 
@@ -69,7 +69,7 @@ export class Relay {
   }
 
   private async deactivate(): Promise<void> {
-    if (!this.canClose()) throw new Error('relay close blocked by local input');
+    if (!this.canClose()) throw new ReleaseBlocked('relay close blocked by local input');
     await setState(this.config, false);
     this.off = true;
     this.closeAt = undefined;
