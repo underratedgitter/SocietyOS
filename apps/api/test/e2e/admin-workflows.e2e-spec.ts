@@ -169,7 +169,10 @@ describe('Admin workflows (integration)', () => {
     await resident.post(path).send(entry).expect(403);
     await guard.post(`/api/v1/societies/${societyB}/access-events/backfill`).send(entry).expect(403);
     await guard.post(path).send({ ...entry, accessPointId: otherGate.id }).expect(404);
-    await guard.post(path).send({ ...entry, occurredAt: new Date(Date.now() + 60_000).toISOString() }).expect(400);
+    await guard.post(path).send({ ...entry, occurredAt: new Date(Date.now() + 180_000).toISOString() }).expect(400);
+    const skewed = await guard.post(path).send({ ...entry, requestId: randomUUID(), occurredAt: new Date(Date.now() + 60_000).toISOString() }).expect(201);
+    expect(new Date((skewed.body as { requestedAt: string }).requestedAt).getTime())
+      .toBeLessThanOrEqual(new Date((skewed.body as { backfilledAt: string }).backfilledAt).getTime());
     await guard.post(path).send({ ...entry, occurredAt: new Date(Date.now() - 73 * 3_600_000).toISOString() }).expect(400);
     const [backfilled, retry] = await Promise.all([guard.post(path).send(entry).expect(201), guard.post(path).send(entry).expect(201)]);
     expect(retry.body).toEqual(backfilled.body);

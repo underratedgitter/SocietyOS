@@ -10,6 +10,9 @@ import { AppException } from '../common/app.exception';
 import { PrismaService } from '../common/prisma.service';
 import { getEnv } from '../config';
 
+/** Guard workstation clocks may run slightly ahead of the server. */
+const FUTURE_SKEW_TOLERANCE_MS = 120_000;
+
 export class BackfillAccessEventDto {
   @IsUUID()
   accessPointId!: string;
@@ -28,6 +31,10 @@ export class BackfillAccessEventDto {
   logReference!: string;
 }
 
+function clampToServerTime(submittedAt: Date, serverNow: Date): Date {
+  return submittedAt.getTime() > serverNow.getTime() ? serverNow : submittedAt;
+}
+
 @ApiTags('access')
 @ApiBearerAuth()
 @Controller('societies/:societyId/access-events')
@@ -42,7 +49,7 @@ export class AccessBackfillController {
     const { societyId, role: actorRole } = req.membership!;
     const accessPointId = dto.accessPointId.toLowerCase();
     const requestId = dto.requestId.toLowerCase();
-    const requestedAt = new Date(dto.occurredAt);
+    const submittedAt = new Date(dto.occurredAt);
     const { logReference } = dto;
     const replay = async () => {
       const event = await this.prisma.accessEvent.findFirst({
@@ -50,7 +57,7 @@ export class AccessBackfillController {
       });
       if (event && (
         event.backfilledByUserId !== actorUserId || event.accessPointId !== accessPointId
-        || event.requestedAt.getTime() !== requestedAt.getTime()
+        || event.requestedAt.getTime() !== clampToServerTime(submittedAt, event.backfilledAt ?? event.requestedAt).getTime()
         || !event.meta || typeof event.meta !== 'object' || Array.isArray(event.meta) || event.meta.logReference !== logReference
       )) {
         throw AppException.conflict('BACKFILL_REQUEST_ID_REUSED', 'This request ID was used for a different entry');
@@ -62,10 +69,11 @@ export class AccessBackfillController {
 
     const backfilledAt = new Date();
     const windowHours = getEnv().accessBackfillWindowHours;
-    const age = backfilledAt.getTime() - requestedAt.getTime();
-    if (!Number.isFinite(age) || age < 0 || age > windowHours * 3_600_000) {
+    const age = backfilledAt.getTime() - submittedAt.getTime();
+    if (!Number.isFinite(age) || age < -FUTURE_SKEW_TOLERANCE_MS || age > windowHours * 3_600_000) {
       throw AppException.badRequest('BACKFILL_TIME_OUT_OF_RANGE', `Entry time must be within the last ${windowHours} hours`);
     }
+    const requestedAt = clampToServerTime(submittedAt, backfilledAt);
     try {
       return await this.prisma.$transaction(async (tx) => {
         const accessPoint = await tx.accessPoint.findFirst({
