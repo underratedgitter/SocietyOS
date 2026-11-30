@@ -7,6 +7,21 @@ updates:
     groups:
       pnpm-workspace:
         patterns: ['*']
+    # These majors break the build and each needs its own migration (see PR #8):
+    # Prisma 7 needs a driver adapter and RLS transaction checks, Nest 12 and jose 6
+    # ship ESM that the ts-jest setup rejects, TypeScript 7 drops moduleResolution Node10.
+    # Minor and patch updates still arrive. Remove an entry when its migration lands.
+    ignore:
+      - dependency-name: 'prisma'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@prisma/client'
+        update-types: ['version-update:semver-major']
+      - dependency-name: '@nestjs/*'
+        update-types: ['version-update:semver-major']
+      - dependency-name: 'typescript'
+        update-types: ['version-update:semver-major']
+      - dependency-name: 'jose'
+        update-types: ['version-update:semver-major']
 
   - package-ecosystem: github-actions
     directory: /
