@@ -200,6 +200,8 @@ jobs:
         run: for script in infrastructure/scripts/*.sh; do sh -n "$script"; done
       - name: Test MQTT credential bootstrap
         run: sh infrastructure/tests/mqtt-credentials.sh
+      - name: Test encrypted backup, PITR and scratch restore
+        run: sh infrastructure/tests/backup-restore.sh
       - name: Build API image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
