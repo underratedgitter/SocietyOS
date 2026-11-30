@@ -157,9 +157,8 @@ export class DeviceApiController {
     if (meta.localAuditError === true) faults.set('EDGE_LOCAL_AUDIT_ERROR', {});
     if (meta.localOutputError === true) faults.set('EDGE_LOCAL_OUTPUT_ERROR', {});
     if (meta.clockError === true) faults.set('EDGE_CLOCK_ERROR', {});
-    if (typeof meta.rejected === 'number' && Number.isSafeInteger(meta.rejected) && meta.rejected > 0) {
-      faults.set('EDGE_OFFLINE_EVENTS_REJECTED', { rejectedCount: meta.rejected });
-    }
+    // The retained rejected count is telemetry only: it never returns to zero, so alerting on it would repeat hourly.
+    // EDGE_OFFLINE_EVENTS_REJECTED is raised once, by sync-offline, when the cloud rejects events.
     await this.prisma.$transaction(async (tx) => {
       if (faults.size) {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('device-sync'), hashtext(${deviceId}))`;

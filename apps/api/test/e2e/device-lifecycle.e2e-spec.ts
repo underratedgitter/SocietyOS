@@ -191,8 +191,9 @@ describe('Device lifecycle and controller-outage handling (integration)', () => 
     await Promise.all([report(faults), report(faults)]);
     await report({});
     await report(faults);
+    // A retained rejected count is telemetry only; rejections alert once, when replay reports them.
     expect((await findAlerts()).map(({ type }) => type)).toEqual([
-      'EDGE_CLOCK_ERROR', 'EDGE_LOCAL_AUDIT_ERROR', 'EDGE_LOCAL_OUTPUT_ERROR', 'EDGE_OFFLINE_EVENTS_REJECTED',
+      'EDGE_CLOCK_ERROR', 'EDGE_LOCAL_AUDIT_ERROR', 'EDGE_LOCAL_OUTPUT_ERROR',
     ]);
     await prisma.securityAlert.updateMany({
       where: { societyId, type: 'EDGE_CLOCK_ERROR', detail: { path: ['deviceId'], equals: deviceId } },
@@ -200,7 +201,7 @@ describe('Device lifecycle and controller-outage handling (integration)', () => 
     });
     await report(faults);
     expect((await findAlerts()).map(({ type }) => type)).toEqual([
-      'EDGE_CLOCK_ERROR', 'EDGE_CLOCK_ERROR', 'EDGE_LOCAL_AUDIT_ERROR', 'EDGE_LOCAL_OUTPUT_ERROR', 'EDGE_OFFLINE_EVENTS_REJECTED',
+      'EDGE_CLOCK_ERROR', 'EDGE_CLOCK_ERROR', 'EDGE_LOCAL_AUDIT_ERROR', 'EDGE_LOCAL_OUTPUT_ERROR',
     ]);
   });
 
