@@ -1,5 +1,5 @@
 # Build context: repository root.  docker build -f apps/edge-connector/Dockerfile -t societyos-edge .
-FROM node:26.13.1-trixie-slim
+FROM node:26.14.0-trixie-slim
 RUN npm install --global pnpm@12.15.0
 WORKDIR /app
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
