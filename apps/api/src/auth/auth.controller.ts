@@ -201,6 +201,9 @@ export class AuthController {
     @Req() req: AuthedRequest,
     @Res({ passthrough: true }) res: Response,
   ) {
+    // Bounds current-password guessing by anyone holding a stolen session.
+    const limit = await this.rateLimit.hit(`auth:change-password:user:${user.sub}`, 5, 15 * 60, { failClosed: true });
+    if (!limit.allowed) throw AppException.tooMany('Too many password change attempts. Try again later.');
     const result = await this.auth.changePassword(
       user.sub, dto.currentPassword, dto.newPassword, req.authMfaEnrollmentId,
     );

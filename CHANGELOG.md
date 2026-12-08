@@ -53,6 +53,8 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Fixed
 
+- Limited `POST /auth/change-password` to five attempts per user per 15
+  minutes, failing closed when the rate-limit store is unavailable.
 - Hikvision ISAPI and Dahua HTTP push-URL tokens are no longer accepted as
   bearer tokens on the native device API (`/device-api/*`, `/access/verify`),
   which exposed edge-sync credential and biometric hashes.
