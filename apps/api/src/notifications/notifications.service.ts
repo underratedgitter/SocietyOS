@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { createHmac } from 'crypto';
-import { Prisma } from '@prisma/client';
+import { Notification, Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { runWithRlsBypass } from '../common/rls-context';
 import { getEnv } from '../config';
@@ -9,6 +9,13 @@ import { WhatsappDispatcherService } from './whatsapp-dispatcher.service';
 import { PushDispatcherService } from './push-dispatcher.service';
 
 const MAX_ATTEMPTS = 5;
+/** Rows claimed per drain across all channels (oldest first). */
+const DRAIN_BATCH = 40;
+/** Deliveries in flight per channel; one slow provider can occupy only its own lane. */
+const CHANNEL_CONCURRENCY = 4;
+/** Backstop on a single channel send, matching the providers' own 8 s request timeout. */
+const SEND_TIMEOUT_MS = 8000;
+const CHANNELS: readonly NotificationChannelType[] = ['PUSH', 'SMS', 'EMAIL', 'WHATSAPP'];
 
 export type NotificationChannelType = 'PUSH' | 'SMS' | 'EMAIL' | 'WHATSAPP';
 
@@ -20,11 +27,20 @@ export type NotificationChannelType = 'PUSH' | 'SMS' | 'EMAIL' | 'WHATSAPP';
 export function passQrUrl(passId: string, qrToken: string): string {
   return `${getEnv().webUrl}/p/${encodeURIComponent(passId)}#qr=${encodeURIComponent(qrToken)}`;
 }
+function withTimeout<T>(work: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
 @Injectable()
 export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(NotificationsService.name);
   private timer: NodeJS.Timeout | null = null;
-  private running = false;
+  /** Channels with a drain lane in progress; a stuck channel never blocks the others. */
+  private readonly busyChannels = new Set<NotificationChannelType>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -279,72 +295,100 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async drainAllSocieties(): Promise<void> {
-    if (this.running) return;
-    this.running = true;
+    const lanes = CHANNELS.filter((channel) => !this.busyChannels.has(channel));
+    if (lanes.length === 0) return;
+    lanes.forEach((channel) => this.busyChannels.add(channel));
     try {
       const now = new Date();
       const pending = await this.prisma.notification.findMany({
         where: {
+          channel: { in: lanes },
           status: 'PENDING',
           attempts: { lt: MAX_ATTEMPTS },
           OR: [{ nextAttemptAt: null }, { nextAttemptAt: { lte: now } }],
         },
         orderBy: { createdAt: 'asc' },
-        take: 20,
+        take: DRAIN_BATCH,
       });
 
-      for (const notification of pending) {
-        const claimed = await this.prisma.notification.updateMany({
-          where: {
-            id: notification.id,
-            status: 'PENDING',
-            attempts: notification.attempts,
-          },
-          data: {
-            attempts: { increment: 1 },
-            nextAttemptAt: new Date(Date.now() + 60_000),
-          },
-        });
-        if (claimed.count !== 1) continue;
-
-        try {
-          await this.deliver(
-            notification.channel as NotificationChannelType,
-            notification.template,
-            notification.payload as Record<string, any>,
-            notification.userId,
-          );
-          const sanitizedPayload = this.stripCredentials(notification.payload);
-          await this.prisma.notification.update({
-            where: { id: notification.id },
-            data: {
-              status: 'SENT',
-              sentAt: new Date(),
-              lastError: null,
-              nextAttemptAt: null,
-              payload: sanitizedPayload as Prisma.InputJsonValue,
-            },
-          });
-        } catch (error) {
-          const attempts = notification.attempts + 1;
-          const isFailed = attempts >= MAX_ATTEMPTS;
-          const sanitizedPayload = isFailed ? this.stripCredentials(notification.payload) : undefined;
-          await this.prisma.notification.update({
-            where: { id: notification.id },
-            data: {
-              status: isFailed ? 'FAILED' : 'PENDING',
-              lastError: String(error).slice(0, 500),
-              nextAttemptAt: isFailed ? null : new Date(Date.now() + 60_000 * attempts),
-              ...(sanitizedPayload !== undefined ? { payload: sanitizedPayload as Prisma.InputJsonValue } : {}),
-            },
-          });
-          this.logger.warn(`Notification ${notification.id} delivery failed (attempt ${attempts}): ${String(error)}`);
-        }
-      }
+      await Promise.all(
+        lanes.map(async (channel) => {
+          try {
+            await this.drainLane(pending.filter((notification) => notification.channel === channel));
+          } finally {
+            this.busyChannels.delete(channel);
+          }
+        }),
+      );
     } catch (error) {
       this.logger.warn(`Outbox drain failed: ${String(error)}`);
     } finally {
-      this.running = false;
+      lanes.forEach((channel) => this.busyChannels.delete(channel));
+    }
+  }
+
+  /** Delivers one channel's rows in creation order with at most CHANNEL_CONCURRENCY in flight. */
+  private async drainLane(lane: Notification[]): Promise<void> {
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < lane.length) {
+        const notification = lane[next++];
+        try {
+          await this.deliverClaimed(notification);
+        } catch (error) {
+          this.logger.warn(`Outbox bookkeeping failed for ${notification.id}: ${String(error)}`);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(CHANNEL_CONCURRENCY, lane.length) }, worker));
+  }
+
+  private async deliverClaimed(notification: Notification): Promise<void> {
+    const claimed = await this.prisma.notification.updateMany({
+      where: {
+        id: notification.id,
+        status: 'PENDING',
+        attempts: notification.attempts,
+      },
+      data: {
+        attempts: { increment: 1 },
+        nextAttemptAt: new Date(Date.now() + 60_000),
+      },
+    });
+    if (claimed.count !== 1) return;
+
+    try {
+      await this.deliver(
+        notification.channel as NotificationChannelType,
+        notification.template,
+        notification.payload as Record<string, any>,
+        notification.userId,
+      );
+      const sanitizedPayload = this.stripCredentials(notification.payload);
+      await this.prisma.notification.update({
+        where: { id: notification.id },
+        data: {
+          status: 'SENT',
+          sentAt: new Date(),
+          lastError: null,
+          nextAttemptAt: null,
+          payload: sanitizedPayload as Prisma.InputJsonValue,
+        },
+      });
+    } catch (error) {
+      const attempts = notification.attempts + 1;
+      const isFailed = attempts >= MAX_ATTEMPTS;
+      const sanitizedPayload = isFailed ? this.stripCredentials(notification.payload) : undefined;
+      await this.prisma.notification.update({
+        where: { id: notification.id },
+        data: {
+          status: isFailed ? 'FAILED' : 'PENDING',
+          lastError: String(error).slice(0, 500),
+          nextAttemptAt: isFailed ? null : new Date(Date.now() + 60_000 * attempts),
+          ...(sanitizedPayload !== undefined ? { payload: sanitizedPayload as Prisma.InputJsonValue } : {}),
+        },
+      });
+      this.logger.warn(`Notification ${notification.id} delivery failed (attempt ${attempts}): ${String(error)}`);
     }
   }
 
@@ -367,7 +411,27 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   ): Promise<void> {
     const targetUser = userId || (payload.targetUserId as string | undefined);
 
-    // 1. Channel Dispatching
+    // 1. Channel Dispatching, bounded so a hung provider frees its slot and the row retries
+    await withTimeout(this.dispatch(channel, template, payload, targetUser), SEND_TIMEOUT_MS, `${channel} send`);
+
+    // 2. Webhook Dispatching (if configured)
+    const env = getEnv();
+    if (env.notificationWebhookUrl) {
+      await this.fireWebhook(env.notificationWebhookUrl, env.notificationWebhookSecret, {
+        channel,
+        template,
+        payload,
+        userId,
+      });
+    }
+  }
+
+  private async dispatch(
+    channel: NotificationChannelType,
+    template: string,
+    payload: Record<string, any>,
+    targetUser: string | null | undefined,
+  ): Promise<void> {
     switch (channel) {
       case 'SMS': {
         const phone = payload.phone || (targetUser ? await this.getUserPhone(targetUser) : null);
@@ -411,17 +475,6 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         this.logger.log(`Email notification queued (${template})`);
         break;
       }
-    }
-
-    // 2. Webhook Dispatching (if configured)
-    const env = getEnv();
-    if (env.notificationWebhookUrl) {
-      await this.fireWebhook(env.notificationWebhookUrl, env.notificationWebhookSecret, {
-        channel,
-        template,
-        payload,
-        userId,
-      });
     }
   }
 
