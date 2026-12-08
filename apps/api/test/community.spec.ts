@@ -179,6 +179,24 @@ describe('Stage 6 Community Life Service Suite (Announcements, Maintenance, Amen
   // 2. MAINTENANCE TICKETS
   // =========================================================================
   describe('Maintenance Tickets', () => {
+    describe('who sees the reporter email', () => {
+      const guardUser: JwtUser = { ...adminUser, sub: 'user-guard', email: 'guard@a.com', name: 'Guard' };
+
+      it.each([
+        ['GUARD', false, guardUser],
+        ['RESIDENT', false, residentUser1],
+        ['SOCIETY_ADMIN', true, adminUser],
+      ] as const)('%s sees the reporter email: %s', async (role, includesEmail, user) => {
+        mockPrisma.maintenanceTicket.findMany.mockResolvedValue([]);
+        mockPrisma.residentFlatMembership.findMany.mockResolvedValue([{ flatId: FLAT_101 }]);
+
+        await communityService.listTickets(user, role, SOCIETY_A);
+
+        const { createdBy } = mockPrisma.maintenanceTicket.findMany.mock.calls[0][0].include;
+        expect(createdBy.select).toEqual(includesEmail ? { name: true, email: true } : { name: true });
+      });
+    });
+
     it('prevents creating a ticket for a flat belonging to a different society', async () => {
       mockPrisma.flat.findUnique.mockResolvedValue({
         id: FLAT_B_201,

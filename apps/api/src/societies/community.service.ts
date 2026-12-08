@@ -115,7 +115,8 @@ export class CommunityService {
             building: { select: { name: true } },
           },
         },
-        createdBy: { select: { name: true, email: true } },
+        // Guards and housemates see who reported a ticket, not their contact details.
+        createdBy: { select: { name: true, ...(role === 'SOCIETY_ADMIN' ? { email: true } : {}) } },
       },
     });
   }
