@@ -1,4 +1,7 @@
-import type { ResidentRelationship } from './user-registration';
+// Declaration file with no imports on purpose: a .ts file here would be compiled into the API's dist and move main.js
+// (see apps/api/test/build-layout.spec.ts). Same values as ResidentRelationship in user-registration.ts.
+type ResidentRelationship = 'OWNER' | 'TENANT' | 'FAMILY';
+export {};
 
 /** One row of GET /societies/:societyId/residents. Email and phone are for society admins only. */
 export interface ResidentListItem {

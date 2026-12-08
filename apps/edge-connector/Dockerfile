@@ -3,7 +3,9 @@
 ARG NODE_IMAGE=node:22.23.4-alpine3.24
 
 FROM ${NODE_IMAGE}
-RUN corepack enable && corepack prepare pnpm@12.15.0 --activate
+# npm is not used (pnpm comes from corepack); its bundled cross-spawn carries a critical CVE the CI scan rejects.
+RUN corepack enable && corepack prepare pnpm@12.15.0 --activate \
+  && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
 WORKDIR /app
 COPY pnpm-lock.yaml pnpm-workspace.yaml package.json ./
 COPY apps/edge-connector/package.json apps/edge-connector/
