@@ -16,6 +16,7 @@
     "test": "pnpm -r test",
     "lint": "eslint .",
     "typecheck": "pnpm -r typecheck",
+    "docs:check": "node scripts/check-docs-links.mjs",
     "db:migrate": "pnpm --filter @societyos/api db:migrate",
     "db:deploy": "pnpm --filter @societyos/api db:deploy",
     "db:reset": "pnpm --filter @societyos/api db:reset",
