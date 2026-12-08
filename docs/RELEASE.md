@@ -7,7 +7,7 @@ git tag -a v1.2.3 <reviewed-commit-sha> -m "Release v1.2.3"
 git push origin refs/tags/v1.2.3
 ```
 
-A tag push starts the [release workflow](../.github/workflows/release.yml). Re-run the existing run or use `gh workflow run release.yml --ref v1.2.3` for an existing tag. Keep release tags fixed and use a new patch tag for a release fix. The GitHub repository needs permission to publish to both GHCR packages. The workflow uses its repository-scoped token.
+A tag push starts the [release workflow](../.github/workflows/release.yml). Its first job fails the release unless the `ci.yml` workflow has a successful run for the tagged commit, so wait for CI to finish before tagging (a re-run after CI passes is enough). The API image receives the tag as `APP_VERSION` and the commit as `APP_GIT_SHA`; `/api/v1/healthz` and Swagger report them, and fall back to the `package.json` version when unset. Re-run the existing run or use `gh workflow run release.yml --ref v1.2.3` for an existing tag. Keep release tags fixed and use a new patch tag for a release fix. The GitHub repository needs permission to publish to both GHCR packages. The workflow uses its repository-scoped token.
 
 The workflow builds `ghcr.io/<owner>/societyos-api` and `ghcr.io/<owner>/societyos-web` with BuildKit SBOM and provenance attestations. It uploads by digest, then uses Trivy to scan both digests. After both scans pass with zero critical findings, it assigns each image its version (for example, `1.2.3`) and full commit SHA. Take the two immutable references from the Actions job summary. Treat a run as releasable once both images and the job summary are present.
 

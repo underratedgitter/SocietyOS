@@ -13,7 +13,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A release must not ship a commit that never passed CI. CI runs on pushes to main and on pull
+  # requests, so the tagged commit needs a successful run of ci.yml under its SHA.
+  ci-gate:
+    name: Require successful CI for the tagged commit
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check CI result for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.total_count')"
+          if [[ "$passed" =~ ^[0-9]+$ && "$passed" -ge 1 ]]; then
+            echo "CI succeeded for $GITHUB_SHA."
+          else
+            echo "::error::CI has not succeeded for $GITHUB_SHA. Wait for the CI run on this commit to pass, then re-run this workflow."
+            exit 1
+          fi
+
   publish:
+    needs: ci-gate
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -55,6 +77,9 @@ jobs:
           file: apps/api/Dockerfile
           platforms: linux/amd64
           outputs: type=image,name=${{ steps.release.outputs.namespace }}/societyos-api,push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            APP_VERSION=${{ steps.release.outputs.version }}
+            APP_GIT_SHA=${{ steps.release.outputs.revision }}
           sbom: true
           provenance: mode=max
           labels: |

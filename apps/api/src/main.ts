@@ -6,6 +6,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import express from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
+import { getBuildInfo } from './build-info';
 import { HttpExceptionFilter } from './common/http-exception.filter';
 import { getEnv } from './config';
 import { ACCESS_COOKIE } from './auth/auth.constants';
@@ -97,7 +98,7 @@ async function bootstrap(): Promise<void> {
     const config = new DocumentBuilder()
       .setTitle('SocietyOS API')
       .setDescription('Residential society management and intelligent gate access control')
-      .setVersion('1.0.0')
+      .setVersion(getBuildInfo().version)
       .addBearerAuth()
       .addCookieAuth(ACCESS_COOKIE, { type: 'apiKey', in: 'cookie' }, 'cookie')
       .build();

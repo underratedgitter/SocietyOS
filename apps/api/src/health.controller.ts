@@ -5,6 +5,7 @@ import { RateLimitService } from './common/rate-limit.service';
 import { runWithRlsBypass } from './common/rls-context';
 import { MqttService } from './devices/mqtt.service';
 import { getEnv } from './config';
+import { getBuildInfo } from './build-info';
 
 @Controller()
 export class HealthController {
@@ -16,7 +17,8 @@ export class HealthController {
 
   @Get('healthz')
   healthz() {
-    return { status: 'ok', service: 'societyos-api', version: '1.0.0', time: new Date().toISOString() };
+    const { version, gitSha } = getBuildInfo();
+    return { status: 'ok', service: 'societyos-api', version, ...(gitSha ? { gitSha } : {}), time: new Date().toISOString() };
   }
 
   @Get('readyz')

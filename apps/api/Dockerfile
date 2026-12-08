@@ -36,6 +36,12 @@ COPY --from=builder --chown=societyos:societyos /app/apps/api/node_modules ./app
 COPY --from=builder --chown=societyos:societyos /app/apps/api/dist ./apps/api/dist
 COPY --from=builder --chown=societyos:societyos /app/apps/api/prisma ./apps/api/prisma
 
+# Reported by /healthz and Swagger. The release workflow passes the tag and commit;
+# without them the API falls back to the version in package.json.
+ARG APP_VERSION=
+ARG APP_GIT_SHA=
+ENV APP_VERSION=${APP_VERSION} APP_GIT_SHA=${APP_GIT_SHA}
+
 USER societyos
 WORKDIR /app/apps/api
 EXPOSE 4000

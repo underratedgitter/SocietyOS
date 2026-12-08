@@ -53,6 +53,11 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Fixed
 
+- `/healthz` and Swagger no longer hardcode version `1.0.0`. They report `APP_VERSION`
+  (set from the release tag) or the `package.json` version, and `/healthz` adds the
+  `gitSha` when `APP_GIT_SHA` is set. The release workflow now fails unless CI
+  succeeded for the tagged commit.
+
 - Self-registration without a relationship now records FAMILY, matching the
   registration response, instead of OWNER. Approving and rejecting a pending
   resident are atomic: a registration another administrator already decided
