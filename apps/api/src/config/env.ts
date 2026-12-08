@@ -64,6 +64,13 @@ export interface AppEnv {
   eventRetentionDays: number;
   expiredSessionRetentionDays: number;
   expiredIdempotencyRetentionDays: number;
+  /** Age-based purge of append-only tables; 0 keeps the rows forever. */
+  deviceHealthRetentionDays: number;
+  notificationRetentionDays: number;
+  gateCommandRetentionDays: number;
+  securityAlertRetentionDays: number;
+  auditLogRetentionDays: number;
+  retentionDeleteBatchSize: number;
   erasureCoolingOffDays: number;
 }
 
@@ -96,6 +103,16 @@ function privacyDays(name: string, fallback: number, minimum: number): number {
   const parsed = Number(raw);
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsed) || parsed < minimum || parsed > 36500) {
     fail(`${name} must be an integer between ${minimum} and 36500`);
+  }
+  return parsed;
+}
+
+function boundedInt(name: string, fallback: number, minimum: number, maximum: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsed) || parsed < minimum || parsed > maximum) {
+    fail(`${name} must be an integer between ${minimum} and ${maximum}`);
   }
   return parsed;
 }
@@ -446,6 +463,12 @@ export function loadEnv(): AppEnv {
     eventRetentionDays: privacyDays('EVENT_RETENTION_DAYS', 365, 1),
     expiredSessionRetentionDays: privacyDays('EXPIRED_SESSION_RETENTION_DAYS', 7, 0),
     expiredIdempotencyRetentionDays: privacyDays('EXPIRED_IDEMPOTENCY_RETENTION_DAYS', 0, 0),
+    deviceHealthRetentionDays: privacyDays('DEVICE_HEALTH_RETENTION_DAYS', 30, 0),
+    notificationRetentionDays: privacyDays('NOTIFICATION_RETENTION_DAYS', 90, 0),
+    gateCommandRetentionDays: privacyDays('GATE_COMMAND_RETENTION_DAYS', 180, 0),
+    securityAlertRetentionDays: privacyDays('SECURITY_ALERT_RETENTION_DAYS', 365, 0),
+    auditLogRetentionDays: privacyDays('AUDIT_LOG_RETENTION_DAYS', 365, 0),
+    retentionDeleteBatchSize: boundedInt('RETENTION_DELETE_BATCH_SIZE', 1000, 100, 10_000),
     erasureCoolingOffDays: privacyDays('ERASURE_COOLING_OFF_DAYS', 7, 0),
   };
 

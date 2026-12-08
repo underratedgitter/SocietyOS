@@ -74,6 +74,12 @@ All notable changes to SocietyOS are recorded here. The project follows
   set to `NULL` instead of cascading the delete.
 - Kept the migration history private when the application role predates the
   row-level security migration.
+- `DeviceHealthLog`, `AuditLog`, `GateCommand`, `SecurityAlert` and `Notification` rows no
+  longer grow forever. The maintenance sweep deletes them past
+  `DEVICE_HEALTH_RETENTION_DAYS` (30), `NOTIFICATION_RETENTION_DAYS` (90),
+  `GATE_COMMAND_RETENTION_DAYS` (180), `SECURITY_ALERT_RETENTION_DAYS` (365) and
+  `AUDIT_LOG_RETENTION_DAYS` (365; `0` keeps forever) in bounded batches
+  (`RETENTION_DELETE_BATCH_SIZE`), backed by new concurrently-built indexes.
 - Unexpected errors and 5xx responses are now always logged with the request id
   and a secret-redacted stack in production (previously silent), and the client
   always receives the generic `INTERNAL_ERROR` body instead of the raw message.

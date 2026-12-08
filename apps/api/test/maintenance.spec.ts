@@ -1,6 +1,15 @@
 import { MaintenanceService } from '../src/common/maintenance.service';
 import { loadEnv, resetEnvCacheForTests } from '../src/config/env';
 
+const AGE_RETENTION_VARS = [
+  'DEVICE_HEALTH_RETENTION_DAYS',
+  'NOTIFICATION_RETENTION_DAYS',
+  'GATE_COMMAND_RETENTION_DAYS',
+  'SECURITY_ALERT_RETENTION_DAYS',
+  'AUDIT_LOG_RETENTION_DAYS',
+  'RETENTION_DELETE_BATCH_SIZE',
+] as const;
+
 describe('MaintenanceService', () => {
   let mockPrisma: any;
   let service: MaintenanceService;
@@ -11,9 +20,11 @@ describe('MaintenanceService', () => {
     delete process.env.EVENT_RETENTION_DAYS;
     delete process.env.EXPIRED_SESSION_RETENTION_DAYS;
     delete process.env.EXPIRED_IDEMPOTENCY_RETENTION_DAYS;
+    for (const key of AGE_RETENTION_VARS) delete process.env[key];
     resetEnvCacheForTests();
     mockPrisma = {
       $executeRaw: jest.fn().mockResolvedValue(0),
+      $executeRawUnsafe: jest.fn().mockResolvedValue(0),
       $queryRaw: jest.fn().mockResolvedValue([]),
       $transaction: jest.fn(async (cb: (tx: typeof mockPrisma) => Promise<unknown>) => cb(mockPrisma)),
       gateCommand: {
@@ -87,6 +98,7 @@ describe('MaintenanceService', () => {
     delete process.env.EVENT_RETENTION_DAYS;
     delete process.env.EXPIRED_SESSION_RETENTION_DAYS;
     delete process.env.EXPIRED_IDEMPOTENCY_RETENTION_DAYS;
+    for (const key of AGE_RETENTION_VARS) delete process.env[key];
     resetEnvCacheForTests();
   });
 
@@ -221,6 +233,127 @@ describe('MaintenanceService', () => {
     const cutoff24Hours = 24 * 3600 * 1000;
     expect(beforeSweep - cutoffTime).toBeGreaterThanOrEqual(cutoff24Hours - 2000);
     expect(beforeSweep - cutoffTime).toBeLessThanOrEqual(cutoff24Hours + 2000);
+  });
+
+  describe('age-based retention of unbounded tables', () => {
+    const NOW = new Date('2028-07-01T12:00:00Z');
+    const daysAgo = (days: number) => new Date(NOW.getTime() - days * 86_400_000);
+    type Call = { sql: string; cutoff: Date; batch: number };
+    const purgeCalls = (): Call[] =>
+      mockPrisma.$executeRawUnsafe.mock.calls.map(([sql, cutoff, batch]: [string, Date, number]) => ({ sql, cutoff, batch }));
+    const forTable = (table: string) => purgeCalls().filter((call) => call.sql.includes(`FROM "${table}"`));
+
+    it('deletes DeviceHealthLog, Notification, GateCommand, SecurityAlert and AuditLog past their default windows', async () => {
+      jest.useFakeTimers().setSystemTime(NOW);
+
+      await service.sweep();
+
+      expect(forTable('DeviceHealthLog').map((c) => c.cutoff)).toEqual([daysAgo(30)]);
+      expect(forTable('Notification').map((c) => c.cutoff)).toEqual([daysAgo(90)]);
+      expect(forTable('GateCommand').map((c) => c.cutoff)).toEqual([daysAgo(180)]);
+      expect(forTable('SecurityAlert').map((c) => c.cutoff)).toEqual([daysAgo(365)]);
+      expect(forTable('AuditLog').map((c) => c.cutoff)).toEqual([daysAgo(365)]);
+    });
+
+    it('never issues an unbounded DELETE: each batch is limited, ordered by the indexed column and skips locked rows', async () => {
+      await service.sweep();
+
+      expect(purgeCalls()).toHaveLength(5);
+      for (const { sql, batch } of purgeCalls()) {
+        expect(sql).toMatch(/LIMIT \$2/);
+        expect(sql).toMatch(/ORDER BY "(recordedAt|createdAt|issuedAt)"/);
+        expect(sql).toContain('FOR UPDATE SKIP LOCKED');
+        expect(batch).toBe(1000);
+      }
+    });
+
+    it('does not purge live rows: pending notifications and unfinished gate commands are kept', async () => {
+      await service.sweep();
+
+      expect(forTable('Notification')[0].sql).toContain(`"status" <> 'PENDING'`);
+      expect(forTable('GateCommand')[0].sql).toContain(`"status" NOT IN ('ISSUED', 'ACKNOWLEDGED')`);
+    });
+
+    it('keeps looping while a batch comes back full, stops at a partial batch, and caps work per sweep', async () => {
+      process.env.RETENTION_DELETE_BATCH_SIZE = '100';
+      resetEnvCacheForTests();
+      mockPrisma.$executeRawUnsafe.mockImplementation(async (sql: string) => {
+        if (sql.includes('"DeviceHealthLog"')) return 100; // backlog never drains
+        if (sql.includes('"AuditLog"')) return mockPrisma.$executeRawUnsafe.mock.calls.filter(([s]: [string]) => s.includes('"AuditLog"')).length < 3 ? 100 : 7;
+        return 0;
+      });
+
+      await service.sweep();
+
+      expect(forTable('AuditLog')).toHaveLength(3);
+      expect(forTable('DeviceHealthLog')).toHaveLength(10);
+      expect(forTable('Notification')).toHaveLength(1);
+      expect(forTable('DeviceHealthLog').every((c) => c.batch === 100)).toBe(true);
+    });
+
+    it('keeps AuditLog forever when AUDIT_LOG_RETENTION_DAYS=0 but still purges the other tables', async () => {
+      process.env.AUDIT_LOG_RETENTION_DAYS = '0';
+      resetEnvCacheForTests();
+
+      await service.sweep();
+
+      expect(forTable('AuditLog')).toHaveLength(0);
+      expect(forTable('DeviceHealthLog')).toHaveLength(1);
+    });
+
+    it('honours per-table env overrides', async () => {
+      jest.useFakeTimers().setSystemTime(NOW);
+      process.env.DEVICE_HEALTH_RETENTION_DAYS = '7';
+      process.env.NOTIFICATION_RETENTION_DAYS = '14';
+      resetEnvCacheForTests();
+
+      await service.sweep();
+
+      expect(forTable('DeviceHealthLog')[0].cutoff).toEqual(daysAgo(7));
+      expect(forTable('Notification')[0].cutoff).toEqual(daysAgo(14));
+    });
+
+    it('a failure purging one table does not stop the others or fail the sweep', async () => {
+      mockPrisma.$executeRawUnsafe.mockImplementation(async (sql: string) => {
+        if (sql.includes('"DeviceHealthLog"')) throw new Error('lock timeout');
+        return 0;
+      });
+
+      await expect(service.sweep()).resolves.toBeUndefined();
+
+      expect(forTable('AuditLog')).toHaveLength(1);
+      expect(forTable('Notification')).toHaveLength(1);
+    });
+
+    it('validates the retention env vars', () => {
+      for (const key of AGE_RETENTION_VARS.filter((name) => name !== 'RETENTION_DELETE_BATCH_SIZE')) {
+        resetEnvCacheForTests();
+        process.env[key] = '36501';
+        expect(() => loadEnv()).toThrow(`${key} must be an integer between 0 and 36500`);
+        resetEnvCacheForTests();
+        process.env[key] = '1.5';
+        expect(() => loadEnv()).toThrow(key);
+        resetEnvCacheForTests();
+        process.env[key] = '0';
+        expect(() => loadEnv()).not.toThrow();
+        delete process.env[key];
+      }
+      for (const bad of ['99', '10001', 'abc', '0']) {
+        resetEnvCacheForTests();
+        process.env.RETENTION_DELETE_BATCH_SIZE = bad;
+        expect(() => loadEnv()).toThrow('RETENTION_DELETE_BATCH_SIZE must be an integer between 100 and 10000');
+      }
+      resetEnvCacheForTests();
+      delete process.env.RETENTION_DELETE_BATCH_SIZE;
+      expect(loadEnv()).toMatchObject({
+        deviceHealthRetentionDays: 30,
+        notificationRetentionDays: 90,
+        gateCommandRetentionDays: 180,
+        securityAlertRetentionDays: 365,
+        auditLogRetentionDays: 365,
+        retentionDeleteBatchSize: 1000,
+      });
+    });
   });
 
   describe('DPDP retention cutoffs with fake clocks', () => {

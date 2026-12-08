@@ -160,6 +160,7 @@ directly on the API container.
 | `EXPO_ACCESS_TOKEN` / `WEB_PUSH_*` | no | Mobile Expo Push and Web Push notification delivery |
 | `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` / `RAZORPAY_WEBHOOK_SECRET` | no | Razorpay order creation, signature verification and webhook verification |
 | `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` / `STRIPE_WEBHOOK_SECRET` | no | Stripe payment intent creation & webhook processing |
+| `DEVICE_HEALTH_RETENTION_DAYS` / `NOTIFICATION_RETENTION_DAYS` / `GATE_COMMAND_RETENTION_DAYS` / `SECURITY_ALERT_RETENTION_DAYS` / `AUDIT_LOG_RETENTION_DAYS` / `RETENTION_DELETE_BATCH_SIZE` | no | Age-based purge windows in days (defaults 30 / 90 / 180 / 365 / 365; `0` keeps forever) and rows per delete batch (1000). See [DATA_INVENTORY](DATA_INVENTORY.md) |
 | `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_NAME` | no | Defaults for `dist/cli/bootstrap-admin.js` when flags are omitted |
 
 Configure these outside the secret files.
@@ -420,6 +421,13 @@ To stop enforcing row-level security without a schema change, point
 `DATABASE_URL` back at the owner and recreate the API; see
 [RLS rollback](RLS.md#roll-back). Restoring a dump into a new cluster needs the
 app role first: run `setup-postgres-app-role.sh` before `restore-postgres.sh`.
+
+Some migrations create indexes with `CREATE INDEX CONCURRENTLY` so that busy tables
+(`DeviceHealthLog`, `AuditLog`, `Notification`) are not write-locked. Each such migration holds
+exactly one statement, because PostgreSQL rejects `CONCURRENTLY` inside a transaction. If a build is
+interrupted it leaves an `INVALID` index and `IF NOT EXISTS` will skip it: find it with
+`SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;`, `DROP INDEX CONCURRENTLY` it and
+re-run `prisma migrate deploy`.
 
 Tag images before replacing them so rollback does not depend on a rebuild:
 
