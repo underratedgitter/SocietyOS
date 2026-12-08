@@ -95,6 +95,7 @@ export function HomeScreen({
     return () => {
       active = false;
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- cacheScope is derived from scopeId
   }, [scopeId]);
 
   const loadData = useCallback(async () => {

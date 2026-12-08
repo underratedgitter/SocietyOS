@@ -7,6 +7,7 @@ import { getEnv } from '../config';
 import { SmsDispatcherService } from './sms-dispatcher.service';
 import { WhatsappDispatcherService } from './whatsapp-dispatcher.service';
 import { PushDispatcherService } from './push-dispatcher.service';
+import { NotificationPayload } from './notification-payload';
 
 const MAX_ATTEMPTS = 5;
 /** Rows claimed per drain across all channels (oldest first). */
@@ -69,7 +70,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       data: {
         societyId: input.societyId,
         userId: input.userId,
-        channel: input.channel as any,
+        channel: input.channel,
         template: input.template,
         payload: input.payload as never,
         nextAttemptAt: new Date(),
@@ -361,7 +362,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
       await this.deliver(
         notification.channel as NotificationChannelType,
         notification.template,
-        notification.payload as Record<string, any>,
+        notification.payload as NotificationPayload,
         notification.userId,
       );
       const sanitizedPayload = this.stripCredentials(notification.payload);
@@ -406,7 +407,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   private async deliver(
     channel: NotificationChannelType,
     template: string,
-    payload: Record<string, any>,
+    payload: NotificationPayload,
     userId?: string | null,
   ): Promise<void> {
     const targetUser = userId || (payload.targetUserId as string | undefined);
@@ -429,7 +430,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   private async dispatch(
     channel: NotificationChannelType,
     template: string,
-    payload: Record<string, any>,
+    payload: NotificationPayload,
     targetUser: string | null | undefined,
   ): Promise<void> {
     switch (channel) {
@@ -489,7 +490,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
   private async fireWebhook(
     url: string,
     secret: string | undefined,
-    data: Record<string, any>,
+    data: NotificationPayload,
   ): Promise<void> {
     const body = JSON.stringify(data);
     const headers: Record<string, string> = { 'content-type': 'application/json' };

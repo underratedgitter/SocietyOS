@@ -503,6 +503,7 @@ describe('Registration & Relatives Service Modules', () => {
         notifyPassApproved: jest.fn().mockResolvedValue(undefined),
         notifyPassRevoked: jest.fn().mockResolvedValue(undefined),
       };
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- loaded lazily so the mocks above are in place first
       const { VisitorPassesService } = require('../src/visitors/visitor-passes.service');
       const passesService = new VisitorPassesService(
         mockPrisma,
@@ -1051,15 +1052,12 @@ describe('Registration & Relatives Service Modules', () => {
 
   describe('Mobile Client Bearer Token Delivery (AuthController & RegistrationController)', () => {
     let authController: any;
-    let regController: any;
     let mockResponse: any;
 
     beforeEach(async () => {
       const { AuthController } = await import('../src/auth/auth.controller');
-      const { RegistrationController } = await import('../src/registration/registration.controller');
 
       authController = new AuthController(mockAuthService, mockRateLimit);
-      regController = new RegistrationController(registrationService, mockRateLimit);
       mockResponse = {
         cookie: jest.fn(),
         clearCookie: jest.fn(),
