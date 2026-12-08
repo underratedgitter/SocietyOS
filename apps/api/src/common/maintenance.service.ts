@@ -109,18 +109,11 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
         data: { status: 'EXPIRED' },
       });
 
-      const exhausted = await this.prisma.visitorPass.findMany({
-        where: { status: 'ACTIVE' },
-        select: { id: true, usedCount: true, maxUses: true },
-        take: 500,
-      });
-      const exhaustedIds = exhausted.filter((pass) => pass.usedCount >= pass.maxUses).map((pass) => pass.id);
-      if (exhaustedIds.length > 0) {
-        await this.prisma.visitorPass.updateMany({
-          where: { id: { in: exhaustedIds }, status: 'ACTIVE' },
-          data: { status: 'EXHAUSTED' },
-        });
-      }
+      // Prisma cannot compare two columns in updateMany, so this one is raw SQL.
+      await this.prisma.$executeRaw`
+        UPDATE "VisitorPass" SET status = 'EXHAUSTED'
+        WHERE status = 'ACTIVE' AND "usedCount" >= "maxUses"
+      `;
       const env = getEnv();
       const cutoffs = retentionCutoffs(now, env);
 

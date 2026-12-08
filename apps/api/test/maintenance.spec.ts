@@ -120,6 +120,18 @@ describe('MaintenanceService', () => {
     expect(mockPrisma.gateCommand.updateMany).toHaveBeenCalledTimes(2);
   });
 
+  it('marks every exhausted pass with one set-based UPDATE instead of scanning a page of rows', async () => {
+    await service.sweep();
+
+    const statements = mockPrisma.$executeRaw.mock.calls.map(([sql]: [TemplateStringsArray]) => sql.join('?'));
+    const update = statements.find((sql: string) => sql.includes('"VisitorPass"') && sql.includes('EXHAUSTED'));
+    expect(update).toMatch(/status = 'ACTIVE'/);
+    expect(update).toMatch(/"usedCount" >= "maxUses"/);
+    expect(mockPrisma.visitorPass.findMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { status: 'ACTIVE' } }),
+    );
+  });
+
   it('does not anonymize repeat visitors who still hold a pass inside the retention window', async () => {
     await service.sweep();
 
@@ -389,9 +401,7 @@ describe('MaintenanceService', () => {
   describe('DPDP retention cutoffs with fake clocks', () => {
     it('uses configurable cutoffs for visitors/passes (180d), events (365d), sessions (7d) and idempotency (0d)', async () => {
       jest.useFakeTimers().setSystemTime(new Date('2028-07-01T12:00:00Z'));
-      mockPrisma.visitorPass.findMany
-        .mockResolvedValueOnce([]) // exhausted active passes check
-        .mockResolvedValueOnce([{ id: 'pass-old-1' }]); // expired passes past 180d
+      mockPrisma.visitorPass.findMany.mockResolvedValueOnce([{ id: 'pass-old-1' }]); // expired passes past 180d
 
       await service.sweep();
 
