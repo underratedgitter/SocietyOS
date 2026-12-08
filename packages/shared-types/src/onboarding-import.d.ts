@@ -1,4 +1,7 @@
-import type { ResidentRelationship } from './user-registration';
+// Declaration file with no imports on purpose: a .ts file here would be compiled into the API's dist and move main.js
+// (see apps/api/test/build-layout.spec.ts). Same values as ResidentRelationship in user-registration.ts.
+type ResidentRelationship = 'OWNER' | 'TENANT' | 'FAMILY';
+export {};
 
 /** A problem found in one CSV row (row 1 is the header). Messages never contain cell values. */
 export interface ImportIssue {
