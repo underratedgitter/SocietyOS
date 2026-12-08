@@ -4,6 +4,7 @@ import { runWithRlsBypass, setRequestSocietyId } from '../common/rls-context';
 import { AppException } from '../common/app.exception';
 import { AuthedRequest } from '../auth/jwt-auth.guard';
 import { sha256 } from '../common/crypto.util';
+import { PUSH_URL_PROTOCOLS } from './vendor/push-device.guard';
 
 @Injectable()
 export class DeviceAuthGuard implements CanActivate {
@@ -29,6 +30,10 @@ export class DeviceAuthGuard implements CanActivate {
     }
     if (credential.device.status !== 'ACTIVE') {
       throw AppException.unauthorized('DEVICE_DISABLED', 'This device is disabled');
+    }
+    // Push-URL tokens only authenticate their vendor push route, never the native device API.
+    if (PUSH_URL_PROTOCOLS.has(credential.device.protocol)) {
+      throw AppException.forbidden('DEVICE_PROTOCOL_MISMATCH', 'This device is not configured for this endpoint');
     }
     setRequestSocietyId(credential.device.societyId);
     request.device = {

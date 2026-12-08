@@ -53,6 +53,9 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Fixed
 
+- Hikvision ISAPI and Dahua HTTP push-URL tokens are no longer accepted as
+  bearer tokens on the native device API (`/device-api/*`, `/access/verify`),
+  which exposed edge-sync credential and biometric hashes.
 - Residents can no longer reactivate a disabled, pending or invited society
   membership by adding that person as a household member; only a society
   administrator can (409 `MEMBERSHIP_NOT_ACTIVE`).
