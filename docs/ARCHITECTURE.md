@@ -43,7 +43,11 @@ apps/api/                 NestJS API, Prisma schema/migrations, seed, Jest tests
   src/auth/               Login, cookies, sessions, JWT and scope guards
   src/societies/          Tenant setup, people, structure, policy, dashboards
   src/visitors/           Visitor passes, approvals, credentials
-  src/devices/            Access points, devices, MQTT, command views
+  src/relatives/          Relatives and frequent visitor directory
+  src/registration/       Resident and visitor self-registration
+  src/payments/           Maintenance invoices and payment reconciliation
+  src/privacy/            Data export, erasure and retention
+  src/devices/            Access points, devices, MQTT, biometric ingestion
   src/access/             Verification engine and HTTP endpoints
   src/notifications/      Durable notification outbox
   src/common/             Prisma, authz, audit, rate limit, crypto, maintenance
@@ -64,6 +68,10 @@ production (`ENABLE_SWAGGER=true` overrides it).
 | `AuthModule` | Password sign-in, rotating refresh sessions, logout, password change, `/auth/me` |
 | `SocietiesModule` | Platform onboarding, societies, buildings, flats, residents, staff, visitor policy, overview, audit and security alerts |
 | `VisitorsModule` | Pass creation, approval/rejection, revocation, listing, credential issuance |
+| `RelativesModule` | Resident relatives and frequent visitors, with fast pass issuance |
+| `RegistrationModule` | Resident registration, visitor self-registration and invitation acceptance |
+| `PaymentsModule` | Maintenance invoices, Razorpay checkout and webhook reconciliation |
+| `PrivacyModule` | Personal data export, erasure workflow, retention and consent |
 | `DevicesModule` | Access points, device provisioning and rotation, enable/disable, health, event and command history |
 | `AccessModule` | Device-authenticated verify, guard manual verify, decision engine |
 | `NotificationsModule` | Transactional outbox drained in the background |
@@ -108,6 +116,10 @@ not the only control.
   membership, not a superuser bypass inside a society's data.
 - Residents are scoped to flats through `ResidentFlatMembership`; guard
   verification is scoped to the access point's society.
+- PostgreSQL row-level security backs those checks across 38 tenant tables. The
+  API connects as `societyos_app`, not the table owner, so a query without a
+  tenant context is denied except for named, audited bypasses
+  ([RLS.md](RLS.md)).
 - Users with `mustChangePassword` can only call `/auth/me`, `/auth/logout` and
   `/auth/change-password` until they rotate the temporary password.
 
@@ -275,13 +287,16 @@ idempotent. The deployment guide lists the other scaling limits.
 
 ## Deliberate boundaries
 
-- Biometric entry is out of scope. The credential table and access engine are
-  typed so a new credential kind can be added without changing the pass model.
+- Biometric matching stays in vendor terminals and software. SocietyOS ingests
+  identities and punches and sends supported commands; it does not store or
+  compare fingerprint or face templates. Hardware and firmware acceptance is
+  site-specific ([installer sheet](GATE_INSTALLER_ACCEPTANCE.md)).
 - The API is a modular monolith, not microservices. Tenant isolation and
   transactional redemption are simpler to prove in one process and one
   database.
 - There is no separate message bus between modules; the outbox and persisted
   command rows provide the durable hand-offs.
-- The pilot does not include SSO, MFA, per-device broker identities or
-  multi-region failover. Those are tracked as deployment limitations rather
-  than implied capabilities.
+- The pilot does not include SAML, SCIM, enterprise directory lifecycle sync or
+  multi-region failover. MFA is TOTP for administrators, OIDC is optional and
+  each device can hold its own scoped broker identity. Those are deployment
+  choices rather than implied capabilities.

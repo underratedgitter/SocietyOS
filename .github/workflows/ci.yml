@@ -104,6 +104,9 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      - name: Docs links
+        run: pnpm docs:check
+
       - name: Typecheck
         run: pnpm typecheck
 
