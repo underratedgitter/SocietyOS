@@ -140,6 +140,8 @@ directly on the API container.
 | --- | --- | --- |
 | `DATABASE_URL` | yes | PostgreSQL connection string the API serves with. Use the non-owner app role (`postgresql://societyos_app:<password>@postgres:5432/societyos?schema=public`) so [row-level security](RLS.md) applies |
 | `MIGRATION_DATABASE_URL` | recommended | Owner connection string used only by `prisma migrate deploy` at container start (`postgresql://societyos:<password>@postgres:5432/societyos?schema=public`). Must name the same host, database and schema as `DATABASE_URL`. If unset, migrations use `DATABASE_URL` and the API logs a warning: with an owner `DATABASE_URL`, tenant isolation is application-only |
+| `DATABASE_CONNECTION_LIMIT` | no | Prisma connections per API process (1-500); default `10`. Size it so replicas × limit stays under PostgreSQL `max_connections`. A `connection_limit` already in `DATABASE_URL` wins |
+| `DATABASE_POOL_TIMEOUT` | no | Seconds a query waits for a free pooled connection before failing (1-600); default `10`. A `pool_timeout` already in `DATABASE_URL` wins |
 | `WEB_URL` | yes | Public HTTPS origin; used for CORS, cookies and links |
 | `APP_BASE_URL` | no | Base URL in notifications; defaults to `WEB_URL` |
 | `JWT_ACCESS_SECRET` | yes | Signs access tokens (32+ chars) |

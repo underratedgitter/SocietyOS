@@ -22,6 +22,10 @@ import {
   UpdateSocietyDto,
 } from './societies.dto';
 
+type OverviewCount =
+  | 'buildings' | 'flats' | 'residents' | 'pendingResidents' | 'activePasses' | 'pendingPasses'
+  | 'devices' | 'onlineDevices' | 'openAlerts' | 'allowedToday' | 'deniedToday';
+
 @Injectable()
 export class SocietiesService {
   constructor(
@@ -615,39 +619,37 @@ export class SocietiesService {
     const now = new Date();
     const since = new Date(now.getTime() - 24 * 3600 * 1000);
     const onlineSince = new Date(now.getTime() - 2 * 60 * 1000);
-    const [
-      buildings,
-      flats,
-      residents,
-      pendingResidents,
-      activePasses,
-      pendingPasses,
-      devices,
-      onlineDevices,
-      alerts,
-      allowedToday,
-      deniedToday,
-      recentEvents,
-      society,
-    ] = await Promise.all([
-      this.prisma.building.count({ where: { societyId } }),
-      this.prisma.flat.count({ where: { building: { societyId } } }),
-      this.prisma.societyMembership.count({ where: { societyId, role: 'RESIDENT', status: 'ACTIVE' } }),
-      this.prisma.societyMembership.count({ where: { societyId, role: 'RESIDENT', status: 'PENDING_APPROVAL' } }),
-      this.prisma.visitorPass.count({
-        where: {
-          societyId,
-          status: 'ACTIVE',
-          validFrom: { lte: now },
-          validUntil: { gte: now },
-        },
-      }),
-      this.prisma.visitorPass.count({ where: { societyId, status: 'PENDING_APPROVAL' } }),
-      this.prisma.device.count({ where: { societyId } }),
-      this.prisma.device.count({ where: { societyId, status: 'ACTIVE', lastSeenAt: { gte: onlineSince } } }),
-      this.prisma.securityAlert.count({ where: { societyId, resolvedAt: null } }),
-      this.prisma.accessEvent.count({ where: { societyId, decision: 'AUTHORIZED', requestedAt: { gte: since } } }),
-      this.prisma.accessEvent.count({ where: { societyId, decision: 'DENIED', requestedAt: { gte: since } } }),
+    const [[counts], recentEvents, society] = await Promise.all([
+      this.prisma.$queryRaw<Record<OverviewCount, bigint>[]>`
+        SELECT
+          (SELECT count(*) FROM "Building" WHERE "societyId" = ${societyId}::uuid) AS "buildings",
+          (SELECT count(*) FROM "Flat" f JOIN "Building" b ON b.id = f."buildingId"
+            WHERE b."societyId" = ${societyId}::uuid) AS "flats",
+          (SELECT count(*) FROM "SecurityAlert" WHERE "societyId" = ${societyId}::uuid AND "resolvedAt" IS NULL) AS "openAlerts",
+          m."residents", m."pendingResidents", p."activePasses", p."pendingPasses",
+          d."devices", d."onlineDevices", e."allowedToday", e."deniedToday"
+        FROM (
+          SELECT count(*) FILTER (WHERE status = 'ACTIVE') AS "residents",
+                 count(*) FILTER (WHERE status = 'PENDING_APPROVAL') AS "pendingResidents"
+          FROM "SocietyMembership" WHERE "societyId" = ${societyId}::uuid AND role = 'RESIDENT'
+        ) m,
+        (
+          SELECT count(*) FILTER (WHERE status = 'ACTIVE' AND "validFrom" <= ${now.toISOString()}::timestamptz
+                                   AND "validUntil" >= ${now.toISOString()}::timestamptz) AS "activePasses",
+                 count(*) FILTER (WHERE status = 'PENDING_APPROVAL') AS "pendingPasses"
+          FROM "VisitorPass" WHERE "societyId" = ${societyId}::uuid
+        ) p,
+        (
+          SELECT count(*) AS "devices",
+                 count(*) FILTER (WHERE status = 'ACTIVE' AND "lastSeenAt" >= ${onlineSince.toISOString()}::timestamptz) AS "onlineDevices"
+          FROM "Device" WHERE "societyId" = ${societyId}::uuid
+        ) d,
+        (
+          SELECT count(*) FILTER (WHERE decision = 'AUTHORIZED') AS "allowedToday",
+                 count(*) FILTER (WHERE decision = 'DENIED') AS "deniedToday"
+          FROM "AccessEvent" WHERE "societyId" = ${societyId}::uuid AND "requestedAt" >= ${since.toISOString()}::timestamptz
+        ) e
+      `,
       this.prisma.accessEvent.findMany({
         where: { societyId },
         include: {
@@ -661,17 +663,17 @@ export class SocietiesService {
     ]);
     return {
       counts: {
-        buildings,
-        flats,
-        residents,
-        pendingResidents,
-        activePasses,
-        pendingPasses,
-        devices,
-        onlineDevices,
-        openAlerts: alerts,
-        allowedToday,
-        deniedToday,
+        buildings: Number(counts.buildings),
+        flats: Number(counts.flats),
+        residents: Number(counts.residents),
+        pendingResidents: Number(counts.pendingResidents),
+        activePasses: Number(counts.activePasses),
+        pendingPasses: Number(counts.pendingPasses),
+        devices: Number(counts.devices),
+        onlineDevices: Number(counts.onlineDevices),
+        openAlerts: Number(counts.openAlerts),
+        allowedToday: Number(counts.allowedToday),
+        deniedToday: Number(counts.deniedToday),
       },
       recentEvents,
       policy: visitorPolicy(society?.settings),
