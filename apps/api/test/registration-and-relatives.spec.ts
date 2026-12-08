@@ -224,6 +224,8 @@ describe('Registration & Relatives Service Modules', () => {
         data: expect.objectContaining({
           role: 'RESIDENT',
           status: 'PENDING_APPROVAL',
+          requestedFlatId: FLAT_ID,
+          requestedRelationship: 'OWNER',
         }),
       });
       expect(mockPrisma.privacyAcknowledgement.create).toHaveBeenCalledWith({

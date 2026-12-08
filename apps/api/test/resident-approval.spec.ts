@@ -1,0 +1,173 @@
+import { AuthzService } from '../src/common/authz.service';
+import { SocietiesService } from '../src/societies/societies.service';
+import type { JwtUser } from '../src/auth/jwt-auth.guard';
+
+const SOCIETY = '11111111-1111-4111-8111-111111111111';
+const OTHER_SOCIETY = '22222222-2222-4222-8222-222222222222';
+const USER = '33333333-3333-4333-8333-333333333333';
+const FLAT = '44444444-4444-4444-8444-444444444444';
+
+const admin: JwtUser = {
+  sub: '55555555-5555-4555-8555-555555555555',
+  email: 'admin@societyos.dev',
+  name: 'Society Admin',
+  isPlatformAdmin: false,
+  mustChangePassword: false,
+};
+
+const adminMembership = { societyId: SOCIETY, userId: admin.sub, role: 'SOCIETY_ADMIN', status: 'ACTIVE' };
+
+function pendingMembership(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'membership-1',
+    societyId: SOCIETY,
+    userId: USER,
+    role: 'RESIDENT',
+    status: 'PENDING_APPROVAL',
+    requestedFlatId: FLAT,
+    requestedRelationship: 'TENANT',
+    user: { id: USER, name: 'Asha Rao', email: 'asha@example.com' },
+    ...overrides,
+  };
+}
+
+function setup() {
+  const prisma: any = {
+    societyMembership: {
+      findUnique: jest.fn(),
+      update: jest.fn().mockResolvedValue({}),
+    },
+    flat: { findUnique: jest.fn() },
+    residentFlatMembership: {
+      findUnique: jest.fn(),
+      create: jest.fn().mockResolvedValue({}),
+      update: jest.fn().mockResolvedValue({}),
+    },
+    auditLog: { create: jest.fn().mockResolvedValue({}) },
+    $transaction: jest.fn(async (callback: (tx: any) => unknown) => callback(prisma)),
+  };
+  const service = new SocietiesService(
+    prisma as any,
+    new AuthzService(prisma as any),
+    {} as any,
+    {} as any,
+  );
+  return { prisma, service };
+}
+
+const flat = {
+  id: FLAT,
+  flatNumber: 'A-101',
+  building: { id: 'building-1', name: 'Tower A', societyId: SOCIETY },
+};
+
+describe('resident self-registration approval', () => {
+  it('links the requested flat and activates the membership', async () => {
+    const { prisma, service } = setup();
+    prisma.societyMembership.findUnique
+      .mockResolvedValueOnce(adminMembership)
+      .mockResolvedValueOnce(pendingMembership());
+    prisma.flat.findUnique.mockResolvedValue(flat);
+    prisma.residentFlatMembership.findUnique.mockResolvedValue(null);
+
+    const result = await service.approveResident(admin, 'SOCIETY_ADMIN', SOCIETY, USER, {});
+
+    expect(result).toMatchObject({
+      userId: USER,
+      status: 'ACTIVE',
+      relationship: 'TENANT',
+      flat: { id: FLAT, flatNumber: 'A-101', building: 'Tower A' },
+    });
+    expect(prisma.societyMembership.update).toHaveBeenCalledWith({
+      where: { id: 'membership-1' },
+      data: { status: 'ACTIVE', requestedFlatId: null, requestedRelationship: null },
+    });
+    expect(prisma.residentFlatMembership.create).toHaveBeenCalledWith({
+      data: { flatId: FLAT, userId: USER, relationship: 'TENANT' },
+    });
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ action: 'RESIDENT_REGISTRATION_APPROVED' }),
+      }),
+    );
+  });
+
+  it('rejects a registration that never requested a flat', async () => {
+    const { prisma, service } = setup();
+    prisma.societyMembership.findUnique
+      .mockResolvedValueOnce(adminMembership)
+      .mockResolvedValueOnce(pendingMembership({ requestedFlatId: null, requestedRelationship: null }));
+
+    await expect(service.approveResident(admin, 'SOCIETY_ADMIN', SOCIETY, USER, {})).rejects.toMatchObject({
+      code: 'FLAT_REQUIRED',
+      status: 422,
+    });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('refuses a flat that belongs to another society', async () => {
+    const { prisma, service } = setup();
+    prisma.societyMembership.findUnique
+      .mockResolvedValueOnce(adminMembership)
+      .mockResolvedValueOnce(pendingMembership());
+    prisma.flat.findUnique.mockResolvedValue({
+      ...flat,
+      building: { ...flat.building, societyId: OTHER_SOCIETY },
+    });
+
+    await expect(service.approveResident(admin, 'SOCIETY_ADMIN', SOCIETY, USER, {})).rejects.toMatchObject({
+      code: 'INVALID_FLAT',
+      status: 422,
+    });
+    expect(prisma.societyMembership.update).not.toHaveBeenCalled();
+  });
+
+  it('does not re-approve an already active resident', async () => {
+    const { prisma, service } = setup();
+    prisma.societyMembership.findUnique
+      .mockResolvedValueOnce(adminMembership)
+      .mockResolvedValueOnce(pendingMembership({ status: 'ACTIVE' }));
+
+    await expect(service.approveResident(admin, 'SOCIETY_ADMIN', SOCIETY, USER, {})).rejects.toMatchObject({
+      code: 'NOT_PENDING_APPROVAL',
+      status: 409,
+    });
+  });
+
+  it('rejects a pending registration without creating a flat link', async () => {
+    const { prisma, service } = setup();
+    prisma.societyMembership.findUnique
+      .mockResolvedValueOnce(adminMembership)
+      .mockResolvedValueOnce(pendingMembership());
+
+    const result = await service.rejectResident(admin, 'SOCIETY_ADMIN', SOCIETY, USER, { reason: 'Not a resident' });
+
+    expect(result).toEqual({ userId: USER, status: 'DISABLED' });
+    expect(prisma.societyMembership.update).toHaveBeenCalledWith({
+      where: { id: 'membership-1' },
+      data: { status: 'DISABLED', requestedFlatId: null, requestedRelationship: null },
+    });
+    expect(prisma.residentFlatMembership.create).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          action: 'RESIDENT_REGISTRATION_REJECTED',
+          meta: expect.objectContaining({ reason: 'Not a resident' }),
+        }),
+      }),
+    );
+  });
+
+  it('requires an active society administrator', async () => {
+    const { prisma, service } = setup();
+    prisma.societyMembership.findUnique.mockResolvedValueOnce({
+      ...adminMembership,
+      status: 'PENDING_APPROVAL',
+    });
+
+    await expect(service.approveResident(admin, 'SOCIETY_ADMIN', SOCIETY, USER, {})).rejects.toMatchObject({
+      code: 'NOT_A_MEMBER',
+      status: 403,
+    });
+  });
+});
