@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'fs';
+import { join } from 'path';
 import { MaintenanceService } from '../src/common/maintenance.service';
 import { loadEnv, resetEnvCacheForTests } from '../src/config/env';
 
@@ -233,6 +235,34 @@ describe('MaintenanceService', () => {
     const cutoff24Hours = 24 * 3600 * 1000;
     expect(beforeSweep - cutoffTime).toBeGreaterThanOrEqual(cutoff24Hours - 2000);
     expect(beforeSweep - cutoffTime).toBeLessThanOrEqual(cutoff24Hours + 2000);
+  });
+
+  describe('credential scrub of notifications', () => {
+    const migrationsDir = join(__dirname, '../prisma/migrations');
+    const normalize = (sql: string) => sql.replace(/\s+/g, ' ').trim();
+
+    it('is served by a partial index that only holds rows still carrying a pin or pass link', () => {
+      const migration = readdirSync(migrationsDir)
+        .map((dir) => join(migrationsDir, dir, 'migration.sql'))
+        .filter((path) => { try { return readFileSync(path, 'utf8').includes('Notification_credential_scrub_idx'); } catch { return false; } });
+      expect(migration).toHaveLength(1);
+      const ddl = normalize(readFileSync(migration[0], 'utf8').replace(/--.*$/gm, ''));
+      const predicate = /ON "Notification"\s*\("createdAt"\) WHERE (.+);$/.exec(ddl)?.[1];
+      expect(predicate).toBeDefined();
+      // One statement, so CREATE INDEX CONCURRENTLY is allowed.
+      expect(ddl.match(/;/g)).toHaveLength(1);
+      expect(ddl).toContain('CREATE INDEX CONCURRENTLY');
+
+      return service.sweep().then(() => {
+        const scrub = mockPrisma.$executeRaw.mock.calls.find(([strings]: [TemplateStringsArray]) =>
+          strings.join('?').includes('UPDATE "Notification" SET payload'),
+        );
+        // Postgres only uses a partial index when the query repeats its predicate. Sent and failed rows
+        // have their pin/passUrl removed by the outbox drain, so they are not in the index and the
+        // sweep never reads them.
+        expect(normalize(scrub[0].join('?'))).toContain(predicate);
+      });
+    });
   });
 
   describe('age-based retention of unbounded tables', () => {

@@ -248,7 +248,8 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
 
       // Remove PIN and QR pass link from notifications older than 24 hours (no plaintext credentials).
       // One set-based statement: a capped, unfiltered batch re-read the same rows every sweep
-      // and never reached older notifications that still held a PIN.
+      // and never reached older notifications that still held a PIN. The "payload ? ..." predicate
+      // must stay identical to the partial index Notification_credential_scrub_idx.
       const notifCutoff = new Date(now.getTime() - 24 * 3600 * 1000);
       await this.prisma.$executeRaw`
         UPDATE "Notification" SET payload = payload - 'pin' - 'passUrl'

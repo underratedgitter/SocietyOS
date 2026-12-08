@@ -74,6 +74,9 @@ All notable changes to SocietyOS are recorded here. The project follows
   set to `NULL` instead of cascading the delete.
 - Kept the migration history private when the application role predates the
   row-level security migration.
+- The 15-second notification credential scrub no longer scans the whole
+  `Notification` table: a partial index covers only rows that still carry a PIN
+  or pass link (sent and failed rows are already scrubbed by the outbox drain).
 - `DeviceHealthLog`, `AuditLog`, `GateCommand`, `SecurityAlert` and `Notification` rows no
   longer grow forever. The maintenance sweep deletes them past
   `DEVICE_HEALTH_RETENTION_DAYS` (30), `NOTIFICATION_RETENTION_DAYS` (90),
