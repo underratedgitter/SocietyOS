@@ -53,6 +53,10 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Fixed
 
+- The edge-connector image now builds on the same Node 22 Alpine base as the API
+  (it was Node 26), is built and Trivy-scanned in CI, and is published with the
+  API and web images, with SBOM and provenance, by the release workflow.
+
 - `/healthz` and Swagger no longer hardcode version `1.0.0`. They report `APP_VERSION`
   (set from the release tag) or the `package.json` version, and `/healthz` adds the
   `gitSha` when `APP_GIT_SHA` is set. The release workflow now fails unless CI
