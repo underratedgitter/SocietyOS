@@ -57,11 +57,25 @@ export function redactPath(path: string): string {
   // Case-insensitive: Express routing is, so a mixed-case path still reaches the push route.
   return path.replace(/\/device-api\/push\/[^/]+/i, '/device-api/push/[REDACTED]');
 }
+const SECRET_PATTERNS: [RegExp, string][] = [
+  [/([a-z][a-z0-9+.-]*:\/\/[^\s/:@]*):[^\s/@]+@/gi, '$1:[REDACTED]@'],
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]'],
+  [/\b(sk|rk|pk)_(live|test)_[A-Za-z0-9]+/g, '[REDACTED]'],
+  [/\bsos_dev_[A-Za-z0-9_-]+/g, '[REDACTED]'],
+  [
+    /(["']?(?:pass(?:word|code)?|pin|secret|token|api[_-]?key|authorization|cookie)["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"']+)/gi,
+    '$1[REDACTED]',
+  ],
+];
+
+/** Best-effort scrub of credentials that Error messages and stacks can embed (DB URLs, tokens, PINs). */
+export function redactSecrets(text: string): string {
+  return SECRET_PATTERNS.reduce((out, [pattern, replacement]) => out.replace(pattern, replacement), redactPath(text));
+}
+
 @Catch()
 export class HttpExceptionFilter implements ExceptionFilter {
   private readonly logger = new Logger(HttpExceptionFilter.name);
-
-  constructor(private readonly structuredRequestLogging = false) {}
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const ctx = host.switchToHttp();
@@ -93,11 +107,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
           if (record.details !== undefined) details = record.details;
         }
       }
-      if (!this.structuredRequestLogging && status >= 500) {
+      if (status >= 500) {
         code = 'INTERNAL_ERROR';
         message = 'An unexpected error occurred';
         details = undefined;
-      } else if (!this.structuredRequestLogging && status === HttpStatus.TOO_MANY_REQUESTS) {
+      } else if (status === HttpStatus.TOO_MANY_REQUESTS) {
         code = code === 'INTERNAL_ERROR' ? 'RATE_LIMIT_EXCEEDED' : code;
         message = message === 'An unexpected error occurred'
           ? 'Too many requests. Try again later.'
@@ -127,12 +141,14 @@ export class HttpExceptionFilter implements ExceptionFilter {
       ({ code, message } = describeClientHttpError(status));
     }
 
-    if (!this.structuredRequestLogging && status >= 500) {
+    // Always on, in every environment: the request telemetry line carries no error detail, so this
+    // is the only place a 5xx cause reaches the logs. The client never sees it.
+    if (status >= 500) {
       this.logger.error(
         `${request.method} ${redactPath(request.path)} -> ${status} ${code} (${requestId})`,
-        exception instanceof Error ? exception.stack : String(exception),
+        redactSecrets(exception instanceof Error ? exception.stack ?? exception.message : String(exception)),
       );
-    } else if (!this.structuredRequestLogging && status === HttpStatus.TOO_MANY_REQUESTS) {
+    } else if (status === HttpStatus.TOO_MANY_REQUESTS) {
       this.logger.warn(`${request.method} ${redactPath(request.path)} -> 429 ${code} (${requestId})`);
     }
 

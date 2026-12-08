@@ -90,7 +90,7 @@ async function bootstrap(): Promise<void> {
       validationError: { target: false, value: false },
     }),
   );
-  app.useGlobalFilters(new HttpExceptionFilter(env.isProduction));
+  app.useGlobalFilters(new HttpExceptionFilter());
   app.enableShutdownHooks();
 
   if (env.swaggerEnabled) {

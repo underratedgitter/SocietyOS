@@ -74,6 +74,9 @@ All notable changes to SocietyOS are recorded here. The project follows
   set to `NULL` instead of cascading the delete.
 - Kept the migration history private when the application role predates the
   row-level security migration.
+- Unexpected errors and 5xx responses are now always logged with the request id
+  and a secret-redacted stack in production (previously silent), and the client
+  always receives the generic `INTERNAL_ERROR` body instead of the raw message.
 
 ## 1.0.0
 
