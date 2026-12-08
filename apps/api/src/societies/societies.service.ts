@@ -737,6 +737,14 @@ export class SocietiesService {
           },
         });
       } else if (membership.status !== 'ACTIVE') {
+        // A disabled (rejected or removed) or pending membership is an administrator decision;
+        // a resident adding household members must not be able to overturn it.
+        if (input.actorRole !== 'SOCIETY_ADMIN') {
+          throw AppException.conflict(
+            'MEMBERSHIP_NOT_ACTIVE',
+            'This person is not an active member of the society. Ask a society administrator to add them.',
+          );
+        }
         await tx.societyMembership.update({
           where: { id: membership.id },
           data: { status: 'ACTIVE' },

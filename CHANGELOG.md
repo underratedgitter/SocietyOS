@@ -53,6 +53,9 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Fixed
 
+- Residents can no longer reactivate a disabled, pending or invited society
+  membership by adding that person as a household member; only a society
+  administrator can (409 `MEMBERSHIP_NOT_ACTIVE`).
 - Moved bcrypt login verification off the API event loop so concurrent sign-ins
   no longer stall unrelated requests.
 - Ran a fresh maintenance pass for sweeps requested while another pass was
