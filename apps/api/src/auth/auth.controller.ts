@@ -89,18 +89,25 @@ export class AuthController {
     const relaxed = isLoopback && !getEnv().isProduction;
     const ipLimitCount = relaxed ? 1000 : 20;
 
-    const [ipLimit, accountLimit] = await Promise.all([
+    // Five tries per address and account lock that address out, not the account, so an attacker
+    // cannot lock the real user out. Attempts spread over many addresses are bounded by the
+    // account-wide ceiling, which only counts attempts the per-address limits let through.
+    const pairKey = `auth:login:account-ip:${email}:${ip}`;
+    const accountKey = `auth:login:account:${email}`;
+    const [ipLimit, pairLimit] = await Promise.all([
       this.rateLimit.hit(`auth:login:ip:${ip}`, ipLimitCount, 15 * 60, { failClosed: true }),
-      this.rateLimit.hit(`auth:login:account:${email}`, 5, 15 * 60, { failClosed: true }),
+      this.rateLimit.hit(pairKey, 5, 15 * 60, { failClosed: true }),
     ]);
-    if (!ipLimit.allowed || !accountLimit.allowed) {
+    if (!ipLimit.allowed || !pairLimit.allowed) {
       throw AppException.tooMany('Too many sign-in attempts. Try again later.');
     }
+    const accountLimit = await this.rateLimit.hit(accountKey, 20, 15 * 60, { failClosed: true });
+    if (!accountLimit.allowed) throw AppException.tooMany('Too many sign-in attempts. Try again later.');
     const result = await this.auth.login(email, dto.password, req.headers['user-agent']);
     if (this.rateLimit) {
       await Promise.all([
         typeof this.rateLimit.reset === 'function'
-          ? this.rateLimit.reset(`auth:login:account:${email}`)
+          ? Promise.all([this.rateLimit.reset(accountKey), this.rateLimit.reset(pairKey)])
           : Promise.resolve(),
         typeof this.rateLimit.decrement === 'function'
           ? this.rateLimit.decrement(`auth:login:ip:${ip}`)
