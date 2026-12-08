@@ -27,6 +27,7 @@ Verified in code on the date of writing; re-check if the code changes.
 | A gate controller shows "Online" only with a heartbeat in the last 2 minutes; otherwise "Stale". | guard and admin pages |
 | Never hand-publish MQTT to open a gate. | [RUNBOOK.md](RUNBOOK.md) "Gate does not open" |
 | Pilot recovery targets: RPO 24 h (nightly dump), RTO 2 h. | [RUNBOOK.md](RUNBOOK.md) "Restore and disaster recovery" |
+| The *Import* tab (`POST /societies/:id/import/preview` and `.../commit`) creates buildings, flats and residents from a CSV (500 rows, 64 KiB). Residents are created as `PENDING_APPROVAL` with a requested flat, an unusable password and no notification, so they cannot sign in. Re-importing a file adds nothing. | `apps/api/src/societies/onboarding-import.service.ts`, `apps/api/src/societies/onboarding-import.ts` |
 | Self-registered residents (`/register`) get membership status `PENDING_APPROVAL` and no flat link. The admin console's *Residents* tab shows the requested flat with **Approve** and **Reject** actions. Approval activates the membership and links the flat; rejection disables it. *Add resident* still creates an account with a temporary password. | `apps/api/src/registration/registration.service.ts`, `apps/api/src/societies/societies.service.ts` (`approveResident` / `rejectResident`), admin page |
 | `/privacy` and `/terms` are drafts with `[PLACEHOLDER]` entity details and a legal-review banner. | [RELEASE_READINESS.md](RELEASE_READINESS.md) "v1 boundaries" |
 | Billing is out of scope for launch; the pilot is onboarded manually. | [RELEASE_READINESS.md](RELEASE_READINESS.md) |
@@ -88,8 +89,8 @@ Platform operators do not get routine access inside a society (note on `/platfor
 2. Enter name, URL slug, timezone (default `Asia/Kolkata`), the society administrator's name and email. The new administrator account gets a **temporary password shown once**; hand it over through your secure credential channel, not chat or email in clear text. Existing accounts cannot be elevated through this form.
 3. The society administrator signs in, is forced to change the temporary password, and must enroll TOTP and save the ten recovery codes ([RUNBOOK.md](RUNBOOK.md) "Administrator two-step verification").
 4. The society administrator, in `/admin`:
-   1. Adds **buildings**, then **flats**.
-   2. Adds **residents** to flats with *Add resident* (temporary password each, forced change at first sign-in), or reviews self-registrations in *Residents*: each shows the requested flat and can be approved (links the flat) or rejected (disables the membership). The decision is written to the audit log.
+   1. Adds **buildings**, then **flats**, one at a time or in bulk with the *Import* tab (CSV template, preview, then confirm; see [MODULES.md](MODULES.md) "Onboarding import"). Importing the same file again is safe. The file holds resident personal data, so it falls under decision D2; delete the file after the import.
+   2. Adds **residents** to flats with *Add resident* (temporary password each, forced change at first sign-in), or reviews self-registrations in *Residents*. Residents loaded by *Import* appear there too, as pending with their flat. They have no password and no message is sent, so leave anyone who must sign in during the pilot out of the CSV and add them with *Add resident*; once an email is imported, neither *Add resident* nor `/register` can give it a password. Each pending row shows the requested flat and can be approved (links the flat) or rejected (disables the membership). The decision is written to the audit log.
    3. Adds **guards** with *Add guard* (temporary password each). Guards use `/guard`; they are not subject to mandatory TOTP, only administrators are.
    4. Adds **access points** (gates) and sets the visitor approval policy (categories needing approval go to `PENDING_APPROVAL`; guards and admins can approve).
 5. Controllers: only if D1 is controller-assisted and the installer sign-off exists. Use *Provision controller*; secrets are shown once. Broker credentials per [DEPLOYMENT.md](DEPLOYMENT.md) section 2. Otherwise skip, and confirm the guard console shows "No controllers".
@@ -136,6 +137,7 @@ Record pass/fail, tester, date. Results: [TO FILL].
 - [ ] Verify the **same** single-use pass twice; the second is denied with an "already used" style reason. Also confirm the use count after a console verification (the console records a redemption without actuating the gate).
 - [ ] Expired, revoked, wrong-gate and pending-approval passes are denied with the expected reason.
 - [ ] Self-registration: register a test resident, confirm the pending row shows the requested flat, approve it, and confirm the resident can sign in and issue a pass. Repeat with rejection and confirm the account cannot enter the society workspace.
+- [ ] CSV import: upload a file with one bad row and confirm the preview lists it and blocks *Confirm import*; fix it, import, and confirm the buildings, flats and pending residents appear; import the same file again and confirm the counts show nothing created.
 - [ ] Approval-required pass: held until approved, then accepted.
 - [ ] Guard drill: stop the API (test environment) and run the paper-log procedure end to end (section 6, row 3).
 - [ ] Guard drill: mark a controller Stale (or none provisioned); guard verifies and opens by hand.
