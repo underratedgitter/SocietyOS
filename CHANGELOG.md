@@ -53,6 +53,11 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Fixed
 
+- Self-registration without a relationship now records FAMILY, matching the
+  registration response, instead of OWNER. Approving and rejecting a pending
+  resident are atomic: a registration another administrator already decided
+  returns 409 `NOT_PENDING_APPROVAL`. The Residents tab shows the requested
+  relationship.
 - Limited `POST /auth/change-password` to five attempts per user per 15
   minutes, failing closed when the rate-limit store is unavailable.
 - Hikvision ISAPI and Dahua HTTP push-URL tokens are no longer accepted as

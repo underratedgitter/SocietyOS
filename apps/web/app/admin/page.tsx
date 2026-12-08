@@ -960,7 +960,10 @@ function ResidentsTab({
                         ))}
                       </div>
                     ) : resident.requestedFlat ? (
-                      <span className="small">Requested {resident.requestedFlat.building} · {resident.requestedFlat.flatNumber}</span>
+                      <span className="small">
+                        Requested {resident.requestedFlat.building} · {resident.requestedFlat.flatNumber}
+                        {resident.requestedRelationship ? ` as ${titleCase(resident.requestedRelationship)}` : ''}
+                      </span>
                     ) : (
                       <span className="small muted">No active flat</span>
                     )}

@@ -202,6 +202,22 @@ describe('Registration & Relatives Service Modules', () => {
   });
 
   describe('User Registration (Public self signup)', () => {
+    it('records and reports FAMILY when a flat is requested without a relationship', async () => {
+      const result = await registrationService.registerUser({
+        name: 'Meera Patel',
+        email: 'meera@example.com',
+        password: 'Password#2026',
+        societyId: SOCIETY_ID,
+        flatId: FLAT_ID,
+        privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
+      });
+
+      expect(mockPrisma.societyMembership.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ requestedFlatId: FLAT_ID, requestedRelationship: 'FAMILY' }),
+      });
+      expect(result.flat?.relationship).toBe('FAMILY');
+    });
+
     it('successfully registers a new resident user with membership pending administrator approval', async () => {
       const result = await registrationService.registerUser({
         name: 'Sunil Patel',

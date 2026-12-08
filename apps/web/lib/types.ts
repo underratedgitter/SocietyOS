@@ -139,6 +139,7 @@ export interface Resident {
   phone?: string | null;
   status: 'ACTIVE' | 'INVITED' | 'DISABLED' | 'PENDING_APPROVAL';
   requestedFlat?: { id: string; flatNumber: string; building: string } | null;
+  requestedRelationship?: 'OWNER' | 'TENANT' | 'FAMILY' | null;
   flats: { id: string; flatNumber: string; building: string; relationship: string }[];
 }
 

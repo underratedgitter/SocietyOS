@@ -146,7 +146,7 @@ export class RegistrationService {
           status: 'PENDING_APPROVAL',
           // Recorded so an administrator can approve the flat the resident asked for.
           requestedFlatId: dto.flatId ?? null,
-          requestedRelationship: dto.flatId ? dto.relationship ?? 'OWNER' : null,
+          requestedRelationship: dto.flatId ? dto.relationship ?? 'FAMILY' : null,
         },
       });
 
@@ -182,7 +182,7 @@ export class RegistrationService {
       flat: flatInfo
         ? {
             ...flatInfo,
-            relationship: dto.relationship || 'FAMILY',
+            relationship: dto.relationship ?? 'FAMILY',
           }
         : undefined,
     };
