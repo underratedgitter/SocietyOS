@@ -1,6 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { MembershipRole, Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
+import { ListPageQueryDto, pageArgs, pageResult } from '../common/pagination';
+import type { CursorPage } from '../../../../packages/shared-types/src/polls-expenses';
+import type { FlatListItem, ResidentListItem } from '../../../../packages/shared-types/src/directory';
 import { AuthzService } from '../common/authz.service';
 import { AuthService } from '../auth/auth.service';
 import { JwtUser } from '../auth/jwt-auth.guard';
@@ -251,7 +254,13 @@ export class SocietiesService {
     return flat;
   }
 
-  async listFlats(userId: string, societyId: string) {
+  async listFlats(userId: string, societyId: string): Promise<FlatListItem[]>;
+  async listFlats(userId: string, societyId: string, page: ListPageQueryDto): Promise<FlatListItem[] | CursorPage<FlatListItem>>;
+  async listFlats(
+    userId: string,
+    societyId: string,
+    page: ListPageQueryDto = {},
+  ): Promise<FlatListItem[] | CursorPage<FlatListItem>> {
     const context = await this.authz.society(userId, societyId);
     const where: Prisma.FlatWhereInput = { building: { societyId } };
     if (context.role === 'RESIDENT') {
@@ -273,17 +282,18 @@ export class SocietiesService {
           },
         },
       },
-      orderBy: [{ building: { name: 'asc' } }, { flatNumber: 'asc' }],
+      orderBy: [{ building: { name: 'asc' } }, { flatNumber: 'asc' }, { id: 'asc' }],
+      ...pageArgs(page),
     });
-    return flats.map((flat) => ({
+    return pageResult(flats, page, (flat) => ({
       id: flat.id,
       flatNumber: flat.flatNumber,
       building: flat.building,
       residents: flat.residents.map((link) => ({
         userId: link.user.id,
         name: link.user.name,
-        email: 'email' in link.user ? link.user.email : undefined,
-        phone: 'phone' in link.user ? link.user.phone : undefined,
+        email: 'email' in link.user ? (link.user.email as string) : undefined,
+        phone: 'phone' in link.user ? (link.user.phone as string | null) : undefined,
         relationship: link.relationship,
       })),
     }));
@@ -393,7 +403,13 @@ export class SocietiesService {
     }));
   }
 
-  async listResidents(userId: string, societyId: string) {
+  async listResidents(userId: string, societyId: string): Promise<ResidentListItem[]>;
+  async listResidents(userId: string, societyId: string, page: ListPageQueryDto): Promise<ResidentListItem[] | CursorPage<ResidentListItem>>;
+  async listResidents(
+    userId: string,
+    societyId: string,
+    page: ListPageQueryDto = {},
+  ): Promise<ResidentListItem[] | CursorPage<ResidentListItem>> {
     const context = await this.authz.society(userId, societyId, ['SOCIETY_ADMIN', 'GUARD']);
     const memberships = await this.prisma.societyMembership.findMany({
       where: { societyId, role: 'RESIDENT', ...(context.role === 'GUARD' ? { status: 'ACTIVE' } : {}) },
@@ -414,9 +430,10 @@ export class SocietiesService {
           },
         },
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      ...pageArgs(page),
     });
-    return memberships.map((membership) => ({
+    return pageResult(memberships, page, (membership) => ({
       userId: membership.user.id,
       name: membership.user.name,
       email: context.role === 'SOCIETY_ADMIN' ? membership.user.email : undefined,

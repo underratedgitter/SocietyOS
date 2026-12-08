@@ -30,6 +30,7 @@ import {
   AdminInvoicesManager,
 } from '@/components/community-tabs';
 import { apiRequest } from '@/lib/api';
+import { fetchAllPages } from '@/lib/pagination';
 import { fetchAllPasses } from '@/lib/passes';
 import type {
   AccessEvent,
@@ -205,7 +206,7 @@ function AdminWorkspace() {
     Promise.all([
       apiRequest<Overview>(`${base}/overview`),
       fetchAllPasses(societyId),
-      apiRequest<Resident[]>(`${base}/residents`),
+      fetchAllPages<Resident>(`${base}/residents`),
       apiRequest<StaffMember[]>(`${base}/staff`),
       apiRequest<Building[]>(`${base}/buildings`),
       apiRequest<AccessPoint[]>(`${base}/access-points`),

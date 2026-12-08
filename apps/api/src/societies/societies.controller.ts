@@ -1,10 +1,11 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { SocietyScopeGuard } from '../auth/society-scope.guard';
 import { RequireRoles } from '../auth/require-roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthedRequest, JwtUser } from '../auth/jwt-auth.guard';
+import { ListPageQueryDto } from '../common/pagination';
 import { paramStr } from '../common/params';
 import { SocietiesService } from './societies.service';
 import {
@@ -94,8 +95,8 @@ export class SocietiesController {
 
   @Get('societies/:societyId/flats')
   @UseGuards(SocietyScopeGuard)
-  listFlats(@CurrentUser() user: JwtUser, @Req() req: AuthedRequest) {
-    return this.societies.listFlats(user!.sub, paramStr(req.params.societyId));
+  listFlats(@CurrentUser() user: JwtUser, @Req() req: AuthedRequest, @Query() page: ListPageQueryDto) {
+    return this.societies.listFlats(user!.sub, paramStr(req.params.societyId), page);
   }
 
   @Post('societies/:societyId/residents')
@@ -113,10 +114,11 @@ export class SocietiesController {
   @Get('societies/:societyId/residents')
   @UseGuards(SocietyScopeGuard)
   @RequireRoles('SOCIETY_ADMIN', 'GUARD')
-  listResidents(@CurrentUser() user: JwtUser, @Req() req: AuthedRequest) {
+  listResidents(@CurrentUser() user: JwtUser, @Req() req: AuthedRequest, @Query() page: ListPageQueryDto) {
     return this.societies.listResidents(
       user!.sub,
       paramStr(req.params.societyId),
+      page,
     );
   }
 

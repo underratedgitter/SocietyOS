@@ -94,11 +94,6 @@ export interface PassView {
   revokedAt?: string | null;
 }
 
-export interface PassPage {
-  items: PassView[];
-  nextCursor: string | null;
-}
-
 export interface PassWithCredentials {
   pass: PassView;
   credentials: { pin: string; qrToken: string };
