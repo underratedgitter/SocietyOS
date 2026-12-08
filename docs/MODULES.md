@@ -9,7 +9,7 @@ payments follow the same admin and resident navigation.
 
 Open **Polls** from the admin dashboard. Enter a question and 2–10 distinct options. Choose single or multiple choice, set the opening and closing times, and select the audience. The form uses your browser's local time. The audience may be the whole society, one building, or owners only.
 
-Each active resident gets one ballot per poll, including residents assigned to multiple flats. The resident's selected flat determines eligibility. A building poll requires an active flat assignment in that building. An owners-only poll requires an active owner assignment for the selected flat. Residents can replace their own selections while voting is open.
+Each flat gets one ballot per poll. A resident assigned to several flats votes once for each. The flat the resident selects determines eligibility. A building poll requires an active flat assignment in that building. An owners-only poll requires an active owner assignment for the selected flat. Any resident of the flat can change the flat's selections while voting is open, and the latest vote replaces the earlier one. Ballots cast before per-flat voting were assigned to a flat by migration; where housemates had both voted, the extra ballots stay unassigned and still count in the results.
 
 Admins can see aggregate counts at any time. Eligible residents can see them when voting closes, or during voting if **Show live results to residents** is enabled. In a multiple-choice poll, one ballot can count toward several options. Use **Refresh polls** to fetch the latest counts. On mobile, open **Notices** and choose **View polls and finances** to read polls and published results.
 

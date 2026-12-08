@@ -6,6 +6,30 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ## Unreleased
 
+### Changed
+
+- The notification outbox delivers each channel in its own lane with bounded
+  concurrency and an 8 second send timeout, so a hanging provider no longer stalls
+  the queue.
+- Pass exhaustion in the maintenance sweep is one set-based `UPDATE`; the society
+  overview reads its counters in one query.
+- The Prisma pool is explicit and configurable with `DATABASE_CONNECTION_LIMIT`
+  and `DATABASE_POOL_TIMEOUT` (see the deployment guide).
+- `GET /societies/:id/residents` and `/flats` accept `limit` and `cursor` and then
+  return `{ items, nextCursor }`; without them the response is unchanged.
+- Poll ballots are counted once per flat instead of once per voter; a migration
+  assigns existing ballots to flats and deletes none.
+- Failed sign-ins lock out per address and account, with an account-wide ceiling of
+  20 attempts per 15 minutes, instead of locking the account after five attempts
+  from anywhere.
+- ESLint now runs the typescript-eslint recommended and React hooks rules.
+
+### Fixed
+
+- Guards and residents no longer see the reporter's email on maintenance tickets.
+- Removing a resident from their last flat, or the stale-biometrics sweep, now evicts
+  the gate's cached templates so deleted templates stop matching immediately.
+
 ### Added
 
 - Administrator approval for self-registered residents: the Residents tab shows the
