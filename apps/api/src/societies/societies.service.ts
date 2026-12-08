@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { MembershipRole, Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { ListPageQueryDto, pageArgs, pageResult } from '../common/pagination';
@@ -11,6 +11,7 @@ import { AuditService } from '../common/audit.service';
 import { AppException } from '../common/app.exception';
 import { RlsBypass, runWithMemberSocieties, runWithRlsBypass } from '../common/rls-context';
 import { activeMemberships } from '../common/tenant-scope';
+import { BiometricsService } from '../devices/biometrics.service';
 import { lockBiometricSociety, removeBiometrics } from '../privacy/biometric-privacy';
 import { mergeVisitorPolicy, visitorPolicy } from './policy';
 import {
@@ -36,6 +37,7 @@ export class SocietiesService {
     private readonly authz: AuthzService,
     private readonly auth: AuthService,
     private readonly audit: AuditService,
+    @Optional() private readonly biometrics?: BiometricsService,
   ) {}
 
   @RlsBypass('PLATFORM_CREATE_SOCIETY')
@@ -342,6 +344,7 @@ export class SocietiesService {
     if (!link || link.endedAt) throw AppException.notFound('MEMBERSHIP_NOT_FOUND', 'Active flat membership not found');
 
     const now = new Date();
+    let biometricsRemoved = false;
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.residentFlatMembership.update({
         where: { id: link.id },
@@ -361,6 +364,7 @@ export class SocietiesService {
         });
         await lockBiometricSociety(tx, context.societyId);
         await removeBiometrics(tx, context.societyId, userId, now);
+        biometricsRemoved = true;
       }
       const revoked = await tx.visitorPass.updateMany({
         where: {
@@ -384,6 +388,8 @@ export class SocietiesService {
       });
       return { revokedPasses: revoked.count };
     });
+    // The gate matches templates from memory; drop them only once the deletion is committed.
+    if (biometricsRemoved) this.biometrics?.evictUser(context.societyId, userId);
     return { ok: true, ...result };
   }
 

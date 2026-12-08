@@ -1,8 +1,9 @@
 import { gateCommandOutcomes } from './metrics';
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaService } from './prisma.service';
 import { runWithRlsBypass } from './rls-context';
 import { getEnv } from '../config';
+import { BiometricsService } from '../devices/biometrics.service';
 import { lockBiometricSociety, removeBiometrics } from '../privacy/biometric-privacy';
 import { retentionCutoffs, TOMBSTONE } from '../privacy/privacy-policy';
 
@@ -48,7 +49,10 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
   private current: Promise<void> | null = null;
   private next: Promise<void> | null = null;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly biometrics?: BiometricsService,
+  ) {}
 
   onModuleInit(): void {
     this.timer = setInterval(() => void this.sweep(), 15_000);
@@ -237,6 +241,8 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
           await lockBiometricSociety(tx, societyId);
           await removeBiometrics(tx, societyId, userId, now);
         });
+        // The gate matches templates from memory; drop them only once the deletion is committed.
+        this.biometrics?.evictUser(societyId, userId);
       }
 
       // Remove PIN and QR pass link from notifications older than 24 hours (no plaintext credentials).
