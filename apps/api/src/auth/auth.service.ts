@@ -14,6 +14,7 @@ import { MfaChallengeClaims, MfaChallengeResponse, mfaPasswordBinding, signMfaCh
 import type { OidcIdentityClaims } from './oidc-provider';
 import { requiresMfa, verifiedEnrollment } from './mfa-policy';
 import { compareLoginPassword } from './password-check';
+import { parsePasswordSetToken } from './password-set';
 import { generateTotpSecret, matchTotpStep } from './totp';
 
 export interface TokenPair {
@@ -42,6 +43,7 @@ type UserRecord = {
 
 const ACCESS_TTL_SECONDS = 900;
 const REFRESH_TTL_DAYS = 30;
+const NO_TOKEN_DIGEST = sha256('');
 // A valid bcrypt hash used only to equalize login timing for unknown emails.
 const DUMMY_HASH = '$2b$12$DKaIwekXY3Ezhe.MhdVmk.o7Gr39ANzrCrS//GJ3FqrrLyxT21oUS';
 const BCRYPT_ROUNDS = 12;
@@ -314,6 +316,43 @@ export class AuthService {
       },
     }).catch(() => undefined);
     return { ...tokens, user: this.toSafeUser(updated) };
+  }
+
+  /**
+   * Redeems a password-set invite. Every failure (malformed, unknown, wrong secret, expired, used)
+   * gives the same answer, so a caller learns nothing about which accounts or tokens exist. The
+   * claim is a conditional update, so concurrent redemptions cannot both succeed. It signs nobody
+   * in: the resident then signs in through the normal login.
+   */
+  @RlsBypass('PASSWORD_SET')
+  async setPasswordWithToken(token: string, newPassword: string): Promise<{ ok: true }> {
+    const invalid = () => AppException.badRequest('INVALID_PASSWORD_TOKEN', 'This link is invalid or has expired');
+    const parsed = parsePasswordSetToken(token);
+    if (!parsed) throw invalid();
+    const invite = await this.prisma.passwordSetToken.findUnique({ where: { id: parsed.id } });
+    const digestMatches = constantTimeEqual(invite?.tokenHash ?? NO_TOKEN_DIGEST, sha256(parsed.secret));
+    const now = new Date();
+    if (!invite || !digestMatches || invite.usedAt || invite.expiresAt <= now) throw invalid();
+
+    const passwordHash = await bcrypt.hash(newPassword, BCRYPT_ROUNDS);
+    await this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.passwordSetToken.updateMany({
+        where: { id: invite.id, usedAt: null, expiresAt: { gt: now } },
+        data: { usedAt: now },
+      });
+      if (claimed.count !== 1) throw invalid();
+      // Only an account still waiting for its first password can be set this way.
+      const updated = await tx.user.updateMany({
+        where: { id: invite.userId, passwordUnset: true },
+        data: { passwordHash, passwordUnset: false, mustChangePassword: false },
+      });
+      if (updated.count !== 1) throw invalid();
+      await tx.session.updateMany({ where: { userId: invite.userId, revokedAt: null }, data: { revokedAt: now } });
+      await tx.auditLog.create({
+        data: { actorUserId: invite.userId, action: 'PASSWORD_SET_FROM_INVITE', entityType: 'User', entityId: invite.userId },
+      });
+    });
+    return { ok: true };
   }
 
   @RlsBypass('AUTH_SESSION')

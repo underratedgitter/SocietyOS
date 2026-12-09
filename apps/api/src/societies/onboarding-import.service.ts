@@ -48,7 +48,8 @@ const byRow = (a: ImportIssue, b: ImportIssue) => a.row - b.row;
 /**
  * Bulk onboarding from CSV. Everything it creates is reachable through the normal flows: buildings
  * and flats as if added by hand, and residents as pending registrations that an administrator
- * approves (approval is what links the flat). Nobody gets a password or a message from this.
+ * approves (approval is what links the flat and sends the invite to set a password). Nobody gets a
+ * password or a message from this.
  */
 @Injectable()
 export class OnboardingImportService {
@@ -103,9 +104,11 @@ export class OnboardingImportService {
         if (plan.flats.length) await tx.flat.createMany({ data: plan.flats });
         const newUsers = plan.residents.flatMap((r) => (r.newUser ? [{ id: r.userId, ...r.newUser }] : []));
         if (newUsers.length) {
-          // The hash is of random bytes nobody sees, so these accounts cannot sign in until a
-          // password is set through a later invite or reset flow.
-          await tx.user.createMany({ data: newUsers.map((u) => ({ ...u, passwordHash, mustChangePassword: true })) });
+          // The hash is of random bytes nobody sees, so these accounts cannot sign in until the
+          // resident sets a password from the invite issued when an administrator approves them.
+          await tx.user.createMany({
+            data: newUsers.map((u) => ({ ...u, passwordHash, mustChangePassword: true, passwordUnset: true })),
+          });
         }
         if (plan.residents.length) {
           await tx.societyMembership.createMany({

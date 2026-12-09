@@ -13,6 +13,7 @@ import { RlsBypass, runWithMemberSocieties, runWithRlsBypass } from '../common/r
 import { activeMemberships } from '../common/tenant-scope';
 import { BiometricsService } from '../devices/biometrics.service';
 import { lockBiometricSociety, removeBiometrics } from '../privacy/biometric-privacy';
+import { PASSWORD_SET_RESEND_COOLDOWN_MS, issuePasswordSetInvite } from '../auth/password-set';
 import { mergeVisitorPolicy, visitorPolicy } from './policy';
 import {
   AddFlatMemberDto,
@@ -495,7 +496,7 @@ export class SocietiesService {
     await this.authz.society(caller.sub, societyId, ['SOCIETY_ADMIN']);
     const membership = await this.prisma.societyMembership.findUnique({
       where: { societyId_userId: { societyId, userId } },
-      include: { user: { select: { id: true, name: true, email: true } } },
+      include: { user: { select: { id: true, name: true, email: true, phone: true, passwordUnset: true } } },
     });
     if (!membership || membership.role !== 'RESIDENT') {
       throw AppException.notFound('RESIDENT_NOT_FOUND', 'Resident registration not found');
@@ -548,6 +549,8 @@ export class SocietiesService {
           meta: { userId, flatId, relationship },
         },
       });
+      // Imported residents have no usable password; approval is when they are invited to set one.
+      if (membership.user.passwordUnset) await issuePasswordSetInvite(tx, { societyId, user: membership.user });
 
       return {
         userId,
@@ -559,6 +562,42 @@ export class SocietiesService {
     });
 
     return result;
+  }
+
+  /** Sends an approved, imported resident a fresh invite to set their password (the earlier one stops working). */
+  async resendResidentInvite(caller: JwtUser, actorRole: string, societyId: string, userId: string) {
+    await this.authz.society(caller.sub, societyId, ['SOCIETY_ADMIN']);
+    const membership = await this.prisma.societyMembership.findUnique({
+      where: { societyId_userId: { societyId, userId } },
+      include: { user: { select: { id: true, name: true, phone: true, passwordUnset: true } } },
+    });
+    if (!membership || membership.role !== 'RESIDENT') {
+      throw AppException.notFound('RESIDENT_NOT_FOUND', 'Resident not found');
+    }
+    if (membership.status !== 'ACTIVE' || !membership.user.passwordUnset) {
+      throw AppException.conflict('INVITE_NOT_APPLICABLE', 'This resident is not waiting to set a password');
+    }
+    const recent = await this.prisma.passwordSetToken.findFirst({
+      where: { userId, createdAt: { gt: new Date(Date.now() - PASSWORD_SET_RESEND_COOLDOWN_MS) } },
+      select: { id: true },
+    });
+    if (recent) throw AppException.tooMany('An invite was sent a moment ago. Try again in a few minutes.', 'INVITE_RECENTLY_SENT');
+
+    await this.prisma.$transaction(async (tx) => {
+      await issuePasswordSetInvite(tx, { societyId, user: membership.user });
+      await tx.auditLog.create({
+        data: {
+          societyId,
+          actorUserId: caller.sub,
+          actorRole,
+          action: 'RESIDENT_INVITE_RESENT',
+          entityType: 'SocietyMembership',
+          entityId: membership.id,
+          meta: { userId },
+        },
+      });
+    });
+    return { userId, invited: true as const };
   }
 
   /** Rejects a self-registered resident. The account remains but cannot enter the society. */
