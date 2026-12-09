@@ -787,6 +787,14 @@ export class SocietiesService {
         throw AppException.conflict('ROLE_CONFLICT', 'This user already has a staff role in this society');
       }
       if (!membership) {
+        // An existing account that has never belonged to this society is not the resident's to
+        // enrol; only accounts created by this invitation, or an administrator's decision, qualify.
+        if (input.actorRole !== 'SOCIETY_ADMIN' && created.temporaryPassword === null) {
+          throw AppException.conflict(
+            'ACCOUNT_NOT_IN_SOCIETY',
+            'This person already has an account but is not a member of the society. Ask a society administrator to add them.',
+          );
+        }
         await tx.societyMembership.create({
           data: {
             societyId: input.societyId,
