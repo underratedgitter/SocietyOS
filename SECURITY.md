@@ -45,7 +45,7 @@ have no maintenance support.
 | Session handling | HTTP-only, `SameSite=Strict`, `Secure` cookies; refresh tokens hashed and rotated on every use |
 | Access tokens | HS256 JWT with issuer/audience checks and a 15-minute TTL; user state reloaded per request |
 | CSRF | Cookie-authenticated mutations require an allowed `Origin`; CORS is allowlisted |
-| Tenant isolation | Society/flat guards plus service-level filters on every lookup; cross-tenant IDs fail closed |
+| Tenant isolation | Society/flat guards plus service-level filters on every lookup; cross-tenant IDs fail closed; PostgreSQL RLS across 38 tenant tables with a non-owner application role |
 | Credential storage | Keyed HMAC-SHA256 of PIN and QR values; plaintext returned once and never logged |
 | Redemption | Conditional `UPDATE` inside a transaction, so concurrent attempts cannot double-spend a pass |
 | Device authentication | Random bearer token stored as SHA-256; revocable credential rows |
@@ -65,9 +65,12 @@ hardening is in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
 These are accepted constraints of the single-host pilot, not hidden behavior.
 Treat them as risks to close before a public or multi-society rollout.
 
-- **No MFA or SSO.** A stolen password is sufficient to sign in. Use strong
-  unique passwords, restrict admin accounts and rotate credentials after staff
-  changes.
+- **MFA is TOTP-only, and only mandatory for administrators.** Platform and
+  society administrators must enroll an authenticator; residents and guards
+  still sign in with a password alone. There is no SAML, SCIM or enterprise
+  directory lifecycle sync. OIDC can be configured for sign-in, but accounts
+  remain managed in SocietyOS. Use strong unique passwords, restrict admin
+  accounts and rotate credentials after staff changes.
 - **Single API instance.** Background maintenance and notification draining are
   in-process. Running multiple replicas requires a queue and distributed locks.
   Production requires Redis-backed rate limiting at startup.
@@ -114,6 +117,8 @@ Treat them as risks to close before a public or multi-society rollout.
       to the TLS terminator. Remote devices connect through an MQTT TLS endpoint.
 - [ ] PostgreSQL and Redis not published; strong database password; disk
       encryption at the host level.
+- [ ] `DATABASE_URL` uses the non-owner `societyos_app` role; the migration URL
+      is supplied only to the migration step and never to the running API.
 - [ ] Nightly encrypted backups with tested restores.
 - [ ] `ENABLE_SWAGGER=false`; demo seed never run.
 - [ ] Admin accounts limited, leavers disabled, `mustChangePassword` honored.

@@ -9,11 +9,13 @@ import { paramStr } from '../common/params';
 import { SocietiesService } from './societies.service';
 import {
   AddFlatMemberDto,
+  ApproveResidentDto,
   CreateBuildingDto,
   CreateFlatDto,
   CreateGuardDto,
   CreateSocietyDto,
   InviteResidentDto,
+  RejectResidentDto,
   UpdateSocietyDto,
 } from './societies.dto';
 
@@ -115,6 +117,40 @@ export class SocietiesController {
     return this.societies.listResidents(
       user!.sub,
       paramStr(req.params.societyId),
+    );
+  }
+
+  @Post('societies/:societyId/residents/:userId/approve')
+  @UseGuards(SocietyScopeGuard)
+  @RequireRoles('SOCIETY_ADMIN')
+  approveResident(
+    @CurrentUser() user: JwtUser,
+    @Req() req: AuthedRequest,
+    @Body() dto: ApproveResidentDto,
+  ) {
+    return this.societies.approveResident(
+      user!,
+      req.membership!.role,
+      paramStr(req.params.societyId),
+      paramStr(req.params.userId),
+      dto,
+    );
+  }
+
+  @Post('societies/:societyId/residents/:userId/reject')
+  @UseGuards(SocietyScopeGuard)
+  @RequireRoles('SOCIETY_ADMIN')
+  rejectResident(
+    @CurrentUser() user: JwtUser,
+    @Req() req: AuthedRequest,
+    @Body() dto: RejectResidentDto,
+  ) {
+    return this.societies.rejectResident(
+      user!,
+      req.membership!.role,
+      paramStr(req.params.societyId),
+      paramStr(req.params.userId),
+      dto,
     );
   }
 

@@ -1,12 +1,85 @@
 # Changelog
 
+All notable changes to SocietyOS are recorded here. The project follows
+[Semantic Versioning](https://semver.org/) and the format is based on
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## Unreleased
+
+### Added
+
+- Administrator approval for self-registered residents: the Residents tab shows the
+  requested flat and can approve (links the flat and activates the membership) or
+  reject (disables it), with both decisions audit-logged.
+- PostgreSQL row-level security across 38 tenant tables, with the API connecting
+  as the non-owner `societyos_app` role. Queries without a tenant context are
+  denied; named bypasses are documented in `docs/RLS.md`.
+- DPDP Act 2023 data-principal rights: self-service personal data export,
+  erasure after a seven-day cooling-off period, configurable retention sweeps,
+  privacy-notice acknowledgement and an engineering data inventory.
+- Offline edge gate control with an encrypted, bounded credential snapshot,
+  fail-safe exits, fail-secure entry, a latched emergency egress and a durable
+  journal that replays each event once.
+- TOTP two-step verification for platform and society administrators, with
+  fail-closed attempt limits, recovery codes and re-enrollment.
+- Generic OIDC sign-in with PKCE, verified email and explicit account linking.
+  Administrators still complete TOTP after an OIDC sign-in.
+- Community polls with society, building and owners-only audiences, live or
+  closing-time results, early close and audited deletion.
+- Society expense ledger with category totals, maintenance-income reporting,
+  net balance and CSV export in integer paise.
+- Prometheus metrics, alert rules, Alertmanager, Grafana dashboards, redacted
+  JSON logs and k6 preview load scenarios.
+- Per-service production secrets: API configuration, database password and
+  broker health credentials are mounted separately instead of sharing one env
+  file with every container.
+- Documentation set for supervised pilots, production go-live, independent
+  penetration testing and physical gate acceptance.
+
+### Changed
+
+- Rebuilt the README as a screenshot-led product guide and added
+  `docs/README.md` as a documentation index.
+- Added mobile app screenshots to the README and enabled the existing Expo web
+  preview target with `react-dom` and `react-native-web`.
+- Added `pnpm docs:check`, a dependency-free Markdown link checker, to CI so a
+  broken relative link fails the build.
+- Reworked the contributing guide around the public test surface, tenant-safety
+  rules and review checklist.
+- Documented the separate `apps/api/.env` required by the Prisma CLI and API
+  runtime; the previous single-file setup could not apply migrations.
+- Updated the security model, architecture boundaries and module guide to match
+  row-level security, biometric ingestion, OIDC and the current module set.
+
+### Fixed
+
+- Moved bcrypt login verification off the API event loop so concurrent sign-ins
+  no longer stall unrelated requests.
+- Ran a fresh maintenance pass for sweeps requested while another pass was
+  already in progress.
+- Preserved society announcements when their author is erased; the author is now
+  set to `NULL` instead of cascading the delete.
+- Kept the migration history private when the application role predates the
+  row-level security migration.
+
 ## 1.0.0
 
-- Isolated API unit tests from the HTTP cookie and payment settings used by CI integration tests.
+### Security
+
+- Isolated API unit tests from the HTTP cookie and payment settings used by CI
+  integration tests.
 - Hardened production startup against example credentials and insecure origins.
-- Excluded demo seed data from container builds and blocked the seed in production.
-- Restricted the production HTTP proxy’s default host bind to loopback.
-- Added workspace linting to CI.
+- Restricted the production HTTP proxy's default host bind to loopback.
 - Prevented broker bootstrap from replacing existing device credentials.
 - Patched high-severity Prisma configuration dependencies.
-- Verified PostgreSQL backup and restore and documented the remaining deployment checks.
+
+### Changed
+
+- Excluded demo seed data from container builds and blocked the seed in
+  production.
+- Added workspace linting to CI.
+
+### Verified
+
+- PostgreSQL backup and restore, with the remaining deployment checks recorded in
+  `docs/RELEASE_READINESS.md`.

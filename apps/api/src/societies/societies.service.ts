@@ -12,11 +12,13 @@ import { lockBiometricSociety, removeBiometrics } from '../privacy/biometric-pri
 import { mergeVisitorPolicy, visitorPolicy } from './policy';
 import {
   AddFlatMemberDto,
+  ApproveResidentDto,
   CreateBuildingDto,
   CreateFlatDto,
   CreateGuardDto,
   CreateSocietyDto,
   InviteResidentDto,
+  RejectResidentDto,
   UpdateSocietyDto,
 } from './societies.dto';
 
@@ -392,6 +394,13 @@ export class SocietiesService {
     const memberships = await this.prisma.societyMembership.findMany({
       where: { societyId, role: 'RESIDENT', ...(context.role === 'GUARD' ? { status: 'ACTIVE' } : {}) },
       include: {
+        requestedFlat: {
+          select: {
+            id: true,
+            flatNumber: true,
+            building: { select: { id: true, name: true } },
+          },
+        },
         user: {
           include: {
             flatMemberships: {
@@ -409,6 +418,13 @@ export class SocietiesService {
       email: context.role === 'SOCIETY_ADMIN' ? membership.user.email : undefined,
       phone: context.role === 'SOCIETY_ADMIN' ? membership.user.phone : undefined,
       status: membership.status,
+      requestedFlat: membership.requestedFlat
+        ? {
+            id: membership.requestedFlat.id,
+            flatNumber: membership.requestedFlat.flatNumber,
+            building: membership.requestedFlat.building.name,
+          }
+        : null,
       flats: membership.user.flatMemberships.map((link) => ({
         id: link.flat.id,
         flatNumber: link.flat.flatNumber,
@@ -434,6 +450,134 @@ export class SocietiesService {
       status: membership.status,
       createdAt: membership.createdAt,
     }));
+  }
+
+  /**
+   * Approves a self-registered resident. Self-registration deliberately never links a flat or
+   * grants pass rights: the membership stays PENDING_APPROVAL until an administrator approves it,
+   * and approval is the only step that creates the flat link.
+   */
+  async approveResident(
+    caller: JwtUser,
+    actorRole: string,
+    societyId: string,
+    userId: string,
+    dto: ApproveResidentDto,
+  ) {
+    await this.authz.society(caller.sub, societyId, ['SOCIETY_ADMIN']);
+    const membership = await this.prisma.societyMembership.findUnique({
+      where: { societyId_userId: { societyId, userId } },
+      include: { user: { select: { id: true, name: true, email: true } } },
+    });
+    if (!membership || membership.role !== 'RESIDENT') {
+      throw AppException.notFound('RESIDENT_NOT_FOUND', 'Resident registration not found');
+    }
+    if (membership.status !== 'PENDING_APPROVAL') {
+      throw AppException.conflict('NOT_PENDING_APPROVAL', 'This resident is not awaiting approval');
+    }
+
+    const flatId = dto.flatId ?? membership.requestedFlatId;
+    if (!flatId) {
+      throw AppException.unprocessable(
+        'FLAT_REQUIRED',
+        'Choose a flat before approving this registration',
+      );
+    }
+    const flat = await this.prisma.flat.findUnique({
+      where: { id: flatId },
+      include: { building: true },
+    });
+    if (!flat || flat.building.societyId !== societyId) {
+      throw AppException.unprocessable('INVALID_FLAT', 'The selected flat does not belong to this society');
+    }
+    const relationship = dto.relationship ?? membership.requestedRelationship ?? 'OWNER';
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      await tx.societyMembership.update({
+        where: { id: membership.id },
+        data: { status: 'ACTIVE', requestedFlatId: null, requestedRelationship: null },
+      });
+
+      const existing = await tx.residentFlatMembership.findUnique({
+        where: { flatId_userId: { flatId, userId } },
+      });
+      if (existing) {
+        await tx.residentFlatMembership.update({
+          where: { id: existing.id },
+          data: { endedAt: null, relationship },
+        });
+      } else {
+        await tx.residentFlatMembership.create({
+          data: { flatId, userId, relationship },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          societyId,
+          actorUserId: caller.sub,
+          actorRole,
+          action: 'RESIDENT_REGISTRATION_APPROVED',
+          entityType: 'SocietyMembership',
+          entityId: membership.id,
+          meta: { userId, flatId, relationship },
+        },
+      });
+
+      return {
+        userId,
+        name: membership.user.name,
+        status: 'ACTIVE' as const,
+        flat: { id: flat.id, flatNumber: flat.flatNumber, building: flat.building.name },
+        relationship,
+      };
+    });
+
+    return result;
+  }
+
+  /** Rejects a self-registered resident. The account remains but cannot enter the society. */
+  async rejectResident(
+    caller: JwtUser,
+    actorRole: string,
+    societyId: string,
+    userId: string,
+    dto: RejectResidentDto,
+  ) {
+    await this.authz.society(caller.sub, societyId, ['SOCIETY_ADMIN']);
+    const membership = await this.prisma.societyMembership.findUnique({
+      where: { societyId_userId: { societyId, userId } },
+    });
+    if (!membership || membership.role !== 'RESIDENT') {
+      throw AppException.notFound('RESIDENT_NOT_FOUND', 'Resident registration not found');
+    }
+    if (membership.status !== 'PENDING_APPROVAL') {
+      throw AppException.conflict('NOT_PENDING_APPROVAL', 'This resident is not awaiting approval');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.societyMembership.update({
+        where: { id: membership.id },
+        data: { status: 'DISABLED', requestedFlatId: null, requestedRelationship: null },
+      });
+      await tx.auditLog.create({
+        data: {
+          societyId,
+          actorUserId: caller.sub,
+          actorRole,
+          action: 'RESIDENT_REGISTRATION_REJECTED',
+          entityType: 'SocietyMembership',
+          entityId: membership.id,
+          meta: {
+            userId,
+            requestedFlatId: membership.requestedFlatId,
+            reason: dto.reason ?? null,
+          },
+        },
+      });
+    });
+
+    return { userId, status: 'DISABLED' as const };
   }
 
   async createGuard(caller: JwtUser, actorRole: string, societyId: string, dto: CreateGuardDto) {
@@ -480,6 +624,7 @@ export class SocietiesService {
       buildings,
       flats,
       residents,
+      pendingResidents,
       activePasses,
       pendingPasses,
       devices,
@@ -493,6 +638,7 @@ export class SocietiesService {
       this.prisma.building.count({ where: { societyId } }),
       this.prisma.flat.count({ where: { building: { societyId } } }),
       this.prisma.societyMembership.count({ where: { societyId, role: 'RESIDENT', status: 'ACTIVE' } }),
+      this.prisma.societyMembership.count({ where: { societyId, role: 'RESIDENT', status: 'PENDING_APPROVAL' } }),
       this.prisma.visitorPass.count({
         where: {
           societyId,
@@ -523,6 +669,7 @@ export class SocietiesService {
         buildings,
         flats,
         residents,
+        pendingResidents,
         activePasses,
         pendingPasses,
         devices,

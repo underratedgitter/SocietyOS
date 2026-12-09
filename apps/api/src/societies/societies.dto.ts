@@ -6,6 +6,7 @@ import {
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   Max,
   MaxLength,
@@ -144,6 +145,23 @@ export class AddFlatMemberDto {
 
   @IsIn(['OWNER', 'TENANT', 'FAMILY'])
   relationship!: 'OWNER' | 'TENANT' | 'FAMILY';
+}
+
+export class ApproveResidentDto {
+  @IsOptional()
+  @IsUUID()
+  flatId?: string;
+
+  @IsOptional()
+  @IsIn(['OWNER', 'TENANT', 'FAMILY'])
+  relationship?: 'OWNER' | 'TENANT' | 'FAMILY';
+}
+
+export class RejectResidentDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(240)
+  reason?: string;
 }
 
 export class CreateGuardDto {

@@ -239,8 +239,13 @@ model SocietyMembership {
   status    MembershipStatus @default(ACTIVE)
   createdAt DateTime         @default(now()) @db.Timestamptz(6)
 
-  society Society @relation(fields: [societyId], references: [id], onDelete: Cascade)
-  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  /// Flat a self-registering resident asked to join. Cleared once an administrator approves or rejects.
+  requestedFlatId       String?          @db.Uuid
+  requestedRelationship FlatRelationship?
+
+  society       Society @relation(fields: [societyId], references: [id], onDelete: Cascade)
+  user          User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestedFlat Flat?   @relation("RequestedFlat", fields: [requestedFlatId], references: [id], onDelete: SetNull)
 
   @@unique([societyId, userId])
   @@index([userId])
@@ -269,6 +274,7 @@ model Flat {
 
   building    Building @relation(fields: [buildingId], references: [id], onDelete: Cascade)
   residents   ResidentFlatMembership[]
+  requestedByMemberships SocietyMembership[] @relation("RequestedFlat")
   passes      VisitorPass[]
   maintenanceTickets MaintenanceTicket[]
   amenityBookings AmenityBooking[]

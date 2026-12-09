@@ -1,4 +1,9 @@
-# Community polls and society expenses
+# Society modules
+
+This guide covers the community modules that sit alongside gate access, plus the
+API conventions they share. Polls and expenses are the two modules with their
+own resident-facing surfaces; announcements, maintenance, amenities, dues and
+payments follow the same admin and resident navigation.
 
 ## Polls
 
