@@ -38,6 +38,8 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Fixed
 
+- The edge connector no longer rejects a valid SQL source whose cursor column ends in
+  `offset`, `limit` or `fetch` (for example `ts_offset`) with a misleading ORDER BY error.
 - The edge connector now honours an emergency reset when the hold was applied but its first
   journal write failed; before, the reset returned success and the exits stayed held open.
 - Withdrawing biometric consent for a society where the user has no consent or biometric
