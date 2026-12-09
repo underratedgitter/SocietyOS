@@ -537,6 +537,7 @@ model GateCommand {
 
   @@index([deviceId, issuedAt])
   @@index([status, expiresAt])
+  @@index([issuedAt])
 }
 
 model DeviceEvent {
@@ -593,6 +594,7 @@ model AuditLog {
   createdAt   DateTime @default(now()) @db.Timestamptz(6)
 
   @@index([societyId, createdAt])
+  @@index([createdAt])
 }
 
 model SecurityAlert {
@@ -605,6 +607,7 @@ model SecurityAlert {
   resolvedAt DateTime? @db.Timestamptz(6)
 
   @@index([societyId, createdAt])
+  @@index([createdAt])
 }
 
 model DeviceHealthLog {
@@ -619,6 +622,7 @@ model DeviceHealthLog {
   device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
 
   @@index([deviceId, recordedAt])
+  @@index([recordedAt])
 }
 
 // ---------- Notifications (transactional outbox) ----------
@@ -640,6 +644,7 @@ model Notification {
   user User? @relation(fields: [userId], references: [id])
 
   @@index([status, nextAttemptAt, createdAt])
+  @@index([createdAt])
 }
 
 // ---------- Idempotency ----------

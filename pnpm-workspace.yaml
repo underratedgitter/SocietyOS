@@ -19,6 +19,7 @@ minimumReleaseAgeExclude:
   - '@nestjs/testing@11.2.9'
 
 overrides:
+  cross-spawn: 7.1.2
   '@prisma/config>deepmerge-ts': 8.0.0
   '@prisma/config>effect': 3.22.1
   '@expo/fingerprint>minimatch': 11.0.9

@@ -53,6 +53,15 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Fixed
 
+- The edge-connector image now builds on the same Node 22 Alpine base as the API
+  (it was Node 26), is built and Trivy-scanned in CI, and is published with the
+  API and web images, with SBOM and provenance, by the release workflow.
+
+- `/healthz` and Swagger no longer hardcode version `1.0.0`. They report `APP_VERSION`
+  (set from the release tag) or the `package.json` version, and `/healthz` adds the
+  `gitSha` when `APP_GIT_SHA` is set. The release workflow now fails unless CI
+  succeeded for the tagged commit.
+
 - Self-registration without a relationship now records FAMILY, matching the
   registration response, instead of OWNER. Approving and rejecting a pending
   resident are atomic: a registration another administrator already decided
@@ -74,6 +83,18 @@ All notable changes to SocietyOS are recorded here. The project follows
   set to `NULL` instead of cascading the delete.
 - Kept the migration history private when the application role predates the
   row-level security migration.
+- The 15-second notification credential scrub no longer scans the whole
+  `Notification` table: a partial index covers only rows that still carry a PIN
+  or pass link (sent and failed rows are already scrubbed by the outbox drain).
+- `DeviceHealthLog`, `AuditLog`, `GateCommand`, `SecurityAlert` and `Notification` rows no
+  longer grow forever. The maintenance sweep deletes them past
+  `DEVICE_HEALTH_RETENTION_DAYS` (30), `NOTIFICATION_RETENTION_DAYS` (90),
+  `GATE_COMMAND_RETENTION_DAYS` (180), `SECURITY_ALERT_RETENTION_DAYS` (365) and
+  `AUDIT_LOG_RETENTION_DAYS` (365; `0` keeps forever) in bounded batches
+  (`RETENTION_DELETE_BATCH_SIZE`), backed by new concurrently-built indexes.
+- Unexpected errors and 5xx responses are now always logged with the request id
+  and a secret-redacted stack in production (previously silent), and the client
+  always receives the generic `INTERNAL_ERROR` body instead of the raw message.
 
 ## 1.0.0
 
