@@ -38,6 +38,12 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Fixed
 
+- The edge connector now honours an emergency reset when the hold was applied but its first
+  journal write failed; before, the reset returned success and the exits stayed held open.
+- Withdrawing biometric consent for a society where the user has no consent or biometric
+  identity no longer writes an audit row into that society.
+- Patched the `ws`, `node-forge`, `terser` and `minimatch` dependency advisories reported by
+  `pnpm audit` (`ws` on the API's MQTT client path; the others are mobile and test tooling).
 - Guards and residents no longer see the reporter's email on maintenance tickets.
 - Removing a resident from their last flat, or the stale-biometrics sweep, now evicts
   the gate's cached templates so deleted templates stop matching immediately.
