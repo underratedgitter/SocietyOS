@@ -141,6 +141,7 @@ describe('Registration & Relatives Service Modules', () => {
       notification: {
         create: jest.fn().mockResolvedValue({ id: 'notif-1' }),
       },
+      auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-1' }) },
       $transaction: jest.fn(async (cb: any) => cb(mockPrisma)),
     };
 
@@ -853,6 +854,76 @@ describe('Registration & Relatives Service Modules', () => {
 
       expect(result.initialPass.id).toBe('pass-rel-retry-1');
       expect(mockPrisma.visitorPass.create).toHaveBeenCalledTimes(2);
+    });
+
+    it('audits relative registration with the issued pass, in the same transaction', async () => {
+      let auditedInTransaction = false;
+      let inTransaction = false;
+      mockPrisma.$transaction.mockImplementation(async (cb: (tx: unknown) => Promise<unknown>) => {
+        inTransaction = true;
+        try { return await cb(mockPrisma); } finally { inTransaction = false; }
+      });
+      mockPrisma.auditLog.create.mockImplementation(async () => {
+        auditedInTransaction = inTransaction;
+        return { id: 'audit-1' };
+      });
+
+      await relativesService.registerRelative(USER_ID, FLAT_ID, { name: 'Kavita Patel', relation: 'Sister' });
+
+      expect(auditedInTransaction).toBe(true);
+      expect(mockPrisma.auditLog.create).toHaveBeenCalledWith({
+        data: {
+          societyId: SOCIETY_ID,
+          actorUserId: USER_ID,
+          actorRole: 'RESIDENT',
+          action: 'RELATIVE_REGISTERED',
+          entityType: 'Visitor',
+          entityId: VISITOR_ID,
+          meta: { flatId: FLAT_ID, passId: 'pass-uuid-1' },
+        },
+      });
+    });
+
+    it('does not audit a relative registration that was rejected', async () => {
+      mockPrisma.visitorPass.count.mockResolvedValueOnce(20);
+      await expect(
+        relativesService.registerRelative(USER_ID, FLAT_ID, { name: 'Late Cousin', relation: 'Cousin' }),
+      ).rejects.toMatchObject({ code: 'INVITATION_LIMIT' });
+      expect(mockPrisma.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('audits a quick pass as a created visitor pass', async () => {
+      await relativesService.issueQuickPass(USER_ID, FLAT_ID, VISITOR_ID, { validHours: 4, maxUses: 1 });
+
+      expect(mockPrisma.auditLog.create).toHaveBeenCalledWith({
+        data: {
+          societyId: SOCIETY_ID,
+          actorUserId: USER_ID,
+          actorRole: 'RESIDENT',
+          action: 'VISITOR_PASS_CREATED',
+          entityType: 'VisitorPass',
+          entityId: 'pass-uuid-1',
+          meta: { flatId: FLAT_ID, category: 'RELATIVE', requiresApproval: false },
+        },
+      });
+    });
+
+    it('audits removing a relative with the number of passes revoked', async () => {
+      mockPrisma.visitorPass.updateMany.mockResolvedValueOnce({ count: 2 }).mockResolvedValueOnce({ count: 3 });
+
+      await relativesService.deleteRelative(USER_ID, FLAT_ID, VISITOR_ID);
+
+      expect(mockPrisma.auditLog.create).toHaveBeenCalledWith({
+        data: {
+          societyId: SOCIETY_ID,
+          actorUserId: USER_ID,
+          actorRole: 'RESIDENT',
+          action: 'RELATIVE_REMOVED',
+          entityType: 'Visitor',
+          entityId: VISITOR_ID,
+          meta: { flatId: FLAT_ID, revokedPasses: 2 },
+        },
+      });
     });
 
     it('rejects relative registration with duplicate name and relation for same flat', async () => {

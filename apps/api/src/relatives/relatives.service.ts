@@ -197,7 +197,15 @@ export class RelativesService {
               },
             },
           };
-        });
+        }, (created) => ({
+          societyId: context.societyId,
+          actorUserId: callerSub,
+          actorRole: context.role,
+          action: 'RELATIVE_REGISTERED',
+          entityType: 'Visitor',
+          entityId: created.visitorId,
+          meta: { flatId, passId: created.id },
+        }));
         break;
       } catch (err: unknown) {
         if (((err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') || String(err).includes('credentialHash')) && attempt < 4) {
@@ -326,7 +334,15 @@ export class RelativesService {
               include: { building: { select: { name: true } } },
             },
           },
-        });
+        }, (created) => ({
+          societyId: context.societyId,
+          actorUserId: callerSub,
+          actorRole: context.role,
+          action: 'VISITOR_PASS_CREATED',
+          entityType: 'VisitorPass',
+          entityId: created.id,
+          meta: { flatId, category: 'RELATIVE', requiresApproval: false },
+        }));
         break;
       } catch (err) {
         if (((err as { code?: string }).code === 'P2002' || String(err).includes('credentialHash')) && attempt < 4) {
@@ -387,6 +403,7 @@ export class RelativesService {
     flatId: string,
     maxPassesPerFlatPerDay: number,
     args: Prisma.VisitorPassCreateArgs | ((tx: Prisma.TransactionClient) => Promise<Prisma.VisitorPassCreateArgs>),
+    audit: (created: VisitorPass) => Prisma.AuditLogUncheckedCreateInput,
   ): Promise<VisitorPass> {
     return this.prisma.$transaction(async (tx) => {
       await lockFlatPassCreation(tx, flatId);
@@ -396,7 +413,9 @@ export class RelativesService {
       if (recent >= maxPassesPerFlatPerDay) {
         throw AppException.unprocessable('INVITATION_LIMIT', 'Too many passes created for this flat today');
       }
-      return tx.visitorPass.create(typeof args === 'function' ? await args(tx) : args);
+      const created = await tx.visitorPass.create(typeof args === 'function' ? await args(tx) : args);
+      await tx.auditLog.create({ data: audit(created) });
+      return created;
     });
   }
 
@@ -420,7 +439,7 @@ export class RelativesService {
 
     const now = new Date();
     await this.prisma.$transaction(async (tx) => {
-      await tx.visitorPass.updateMany({
+      const revoked = await tx.visitorPass.updateMany({
         where: { flatId, visitorId, societyId: context.societyId, status: { in: ['ACTIVE', 'PENDING_APPROVAL', 'DRAFT'] } },
         data: { status: 'REVOKED', revokedAt: now, revokedBy: callerSub },
       });
@@ -428,6 +447,17 @@ export class RelativesService {
       await tx.visitorPass.updateMany({
         where: { flatId, visitorId, societyId: context.societyId, category: 'RELATIVE' },
         data: { category: 'OTHER' },
+      });
+      await tx.auditLog.create({
+        data: {
+          societyId: context.societyId,
+          actorUserId: callerSub,
+          actorRole: context.role,
+          action: 'RELATIVE_REMOVED',
+          entityType: 'Visitor',
+          entityId: visitorId,
+          meta: { flatId, revokedPasses: revoked.count },
+        },
       });
     });
 
