@@ -158,11 +158,14 @@ export class PrivacyService {
           action: 'BIOMETRIC_CONSENT_GRANTED', meta: { version: BIOMETRIC_NOTICE_VERSION },
         } });
       } else if (!grant) {
-        await removeBiometrics(tx, societyId, userId, now);
-        await tx.auditLog.create({ data: {
-          actorUserId: userId, societyId, entityType: 'BiometricConsent', entityId: userId,
-          action: 'BIOMETRIC_CONSENT_WITHDRAWN',
-        } });
+        const hadIdentity = await removeBiometrics(tx, societyId, userId, now);
+        // Withdrawing from a society with nothing on record leaves no trail in that society's audit log.
+        if (consent || hadIdentity) {
+          await tx.auditLog.create({ data: {
+            actorUserId: userId, societyId, entityType: 'BiometricConsent', entityId: userId,
+            action: 'BIOMETRIC_CONSENT_WITHDRAWN',
+          } });
+        }
       }
       return tx.biometricConsent.findUnique({ where });
     }));
