@@ -88,7 +88,10 @@ describe('AccessEngineService replay protection', () => {
   }
 
   function buildEngine(prisma: ReturnType<typeof buildPrisma>) {
-    const rateLimit = { hit: jest.fn().mockResolvedValue({ allowed: true, count: 1 }) };
+    const rateLimit = {
+      hit: jest.fn().mockResolvedValue({ allowed: true, count: 1 }),
+      decrement: jest.fn().mockResolvedValue(undefined),
+    };
     const mqtt = { publishCommand: jest.fn().mockResolvedValue(undefined) };
     const notifications = { notifyGateArrival: jest.fn().mockResolvedValue(undefined) };
     const biometrics = {
@@ -290,5 +293,59 @@ describe('AccessEngineService replay protection', () => {
       where: { key: `access-verify:${DEVICE}:req-old`, expiresAt: { lte: expect.any(Date) } },
     });
     expect(res.decision).toBe('AUTHORIZED');
+  });
+
+  describe('PIN guessing', () => {
+    const PIN = '123456';
+    const guessKey = `verify:pin-guess:${DEVICE}`;
+    const pinCtx = (requestId: string, credential = PIN) =>
+      deviceCtx(requestId, { credentialType: 'PIN', credential });
+
+    it('stops guesses once the actor exceeds the limit, even when every guessed value is new', async () => {
+      const prisma = buildPrisma();
+      const { engine, rateLimit } = buildEngine(prisma);
+      rateLimit.hit.mockImplementation(async (key: string) =>
+        key === guessKey ? { allowed: false, count: 21 } : { allowed: true, count: 1 });
+
+      const res = await engine.verify(pinCtx('req-guess', '000001'));
+
+      expect(res).toMatchObject({ decision: 'DENIED', reasonCode: 'RATE_LIMIT_EXCEEDED' });
+      expect(prisma.visitorPassCredential.findFirst).not.toHaveBeenCalled();
+      expect(prisma.securityAlert.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ societyId: SOCIETY, type: 'CREDENTIAL_BRUTE_FORCE' }),
+      });
+    });
+
+    it('keeps an invalid PIN counted against the actor', async () => {
+      const prisma = buildPrisma();
+      prisma.visitorPassCredential.findFirst.mockResolvedValue(null);
+      const { engine, rateLimit } = buildEngine(prisma);
+
+      const res = await engine.verify(pinCtx('req-wrong'));
+
+      expect(res.reasonCode).toBe('INVALID_CREDENTIAL');
+      expect(rateLimit.hit).toHaveBeenCalledWith(guessKey, expect.any(Number), expect.any(Number));
+      expect(rateLimit.decrement).not.toHaveBeenCalled();
+    });
+
+    it('does not count a PIN that belongs to a pass', async () => {
+      const prisma = buildPrisma();
+      const base = await prisma.visitorPassCredential.findFirst();
+      prisma.visitorPassCredential.findFirst.mockResolvedValue({ ...base, type: CredentialType.PIN });
+      const { engine, rateLimit } = buildEngine(prisma);
+
+      const res = await engine.verify(pinCtx('req-right'));
+
+      expect(res.decision).toBe('AUTHORIZED');
+      expect(rateLimit.decrement).toHaveBeenCalledWith(guessKey);
+    });
+
+    it('does not apply the guess limit to high-entropy QR tokens', async () => {
+      const { engine, rateLimit } = buildEngine(buildPrisma());
+
+      await engine.verify(deviceCtx('req-qr'));
+
+      expect(rateLimit.hit).not.toHaveBeenCalledWith(guessKey, expect.anything(), expect.anything());
+    });
   });
 });

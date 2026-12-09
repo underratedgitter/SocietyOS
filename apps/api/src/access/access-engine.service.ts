@@ -47,6 +47,9 @@ export const REASON = {
 
 
 const COMMAND_EXPIRY_SECONDS = 30;
+/** A PIN has only a million values, so wrong guesses are limited per actor, whichever values they try. */
+const PIN_GUESS_LIMIT = 20;
+const PIN_GUESS_WINDOW_SECONDS = 15 * 60;
 const IDEMPOTENCY_TTL_MINUTES = 10;
 
 type AuthorizedOutcome = {
@@ -147,16 +150,20 @@ export class AccessEngineService {
       return bioResponse;
     }
 
+    // The per-credential counter below only catches the same value being retried; a guesser
+    // walking through PINs needs a counter that does not depend on the value.
+    const guessKey = ctx.credentialType === 'PIN' ? `verify:pin-guess:${actor}` : null;
+    if (guessKey) {
+      const guessLimit = await this.rateLimit.hit(guessKey, PIN_GUESS_LIMIT, PIN_GUESS_WINDOW_SECONDS);
+      if (!guessLimit.allowed) {
+        await this.alertBruteForce(ctx, guessLimit.count, PIN_GUESS_WINDOW_SECONDS);
+        return this.denyImmediate(ctx, REASON.RATE_LIMIT, idemKey, credentialHash);
+      }
+    }
+
     const credentialLimit = await this.rateLimit.hit(`verify:credential:${credentialHash}`, 15, 15 * 60);
     if (!credentialLimit.allowed) {
-      await this.prisma.securityAlert.create({
-        data: {
-          societyId: ctx.societyId,
-          severity: 'WARNING',
-          type: 'CREDENTIAL_BRUTE_FORCE',
-          detail: { source: ctx.source, attempts: credentialLimit.count, windowSec: 900 } as never,
-        },
-      }).catch(() => undefined);
+      await this.alertBruteForce(ctx, credentialLimit.count, 900);
       return this.denyImmediate(ctx, REASON.RATE_LIMIT, idemKey, credentialHash);
     }
 
@@ -181,6 +188,10 @@ export class AccessEngineService {
       throw error;
     }
     const response = this.toResponse(outcome, ctx);
+    // Only a PIN that matches nothing is a guess; a real PIN that was expired or used is not.
+    if (guessKey && !(outcome.kind === 'DENIED' && outcome.reasonCode === REASON.INVALID)) {
+      await this.rateLimit.decrement(guessKey);
+    }
     if (outcome.kind === 'DENIED') return response;
 
     if (ctx.source === 'DEVICE') {
@@ -205,6 +216,17 @@ export class AccessEngineService {
     }
 
     return response;
+  }
+
+  private async alertBruteForce(ctx: VerifyContext, attempts: number, windowSec: number): Promise<void> {
+    await this.prisma.securityAlert.create({
+      data: {
+        societyId: ctx.societyId,
+        severity: 'WARNING',
+        type: 'CREDENTIAL_BRUTE_FORCE',
+        detail: { source: ctx.source, attempts, windowSec } as never,
+      },
+    }).catch(() => undefined);
   }
 
   private toResponse(outcome: TxOutcome, ctx: VerifyContext): VerifyResponse {
