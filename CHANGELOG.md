@@ -47,6 +47,13 @@ All notable changes to SocietyOS are recorded here. The project follows
 - Guards and residents no longer see the reporter's email on maintenance tickets.
 - Removing a resident from their last flat, or the stale-biometrics sweep, now evicts
   the gate's cached templates so deleted templates stop matching immediately.
+- PIN verification now limits wrong guesses per gate device or guard (20 per 15 minutes); the
+  old limit only counted repeats of the same value, so walking through PINs was unrestricted.
+- Registering a relative, issuing a relative quick pass and removing a relative now write audit rows.
+- A resident can no longer add an existing account that is not a member of the society to their flat;
+  they get 409 `ACCOUNT_NOT_IN_SOCIETY` and an administrator must add it.
+- The guard console no longer animates the barrier open for a denied credential, and the
+  emergency hold and release now go to every gate of the society, not only the first.
 
 ### Added
 
