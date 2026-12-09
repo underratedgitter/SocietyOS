@@ -244,7 +244,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   let response: Response;
   try {
     response = await fetchWithTimeout(url, { ...init, headers: requestHeaders }, timeoutMs);
-  } catch (err) {
+  } catch {
     // Timeouts keep the NETWORK_ERROR code so callers fall back to offline caches.
     throw new ApiError(
       'NETWORK_ERROR',
@@ -459,7 +459,7 @@ export const api = {
   async createPass(
     input: CreatePassInput,
     idempotencyKey?: string,
-    societyId?: string,
+    _societyId?: string,
   ): Promise<PassWithCredentials> {
     const key =
       idempotencyKey ??

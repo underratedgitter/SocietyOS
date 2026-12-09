@@ -14,7 +14,7 @@ import {
   Wrench,
 } from 'lucide-react';
 import { apiRequest } from '@/lib/api';
-import { Badge, EmptyState, Modal, Notice } from './ui';
+import { Badge, EmptyState, errorMessage, Modal, Notice } from './ui';
 import type {
   Announcement,
   MaintenanceTicket,
@@ -90,8 +90,8 @@ export function ResidentNoticeBoard({ societyId }: { societyId: string }) {
     try {
       const data = await apiRequest<Announcement[]>(`/api/v1/societies/${societyId}/announcements`);
       setAnnouncements(data);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load notice board');
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -99,6 +99,7 @@ export function ResidentNoticeBoard({ societyId }: { societyId: string }) {
 
   useEffect(() => {
     void load();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load is recreated every render; the effect is meant to re-run only for the listed inputs
   }, [societyId]);
 
   return (
@@ -195,8 +196,8 @@ export function ResidentMaintenance({
         `/api/v1/societies/${societyId}/maintenance-tickets?flatId=${flatId}`,
       );
       setTickets(data);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load tickets');
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -204,6 +205,7 @@ export function ResidentMaintenance({
 
   useEffect(() => {
     void load();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load is recreated every render; the effect is meant to re-run only for the listed inputs
   }, [societyId, flatId]);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -224,8 +226,8 @@ export function ResidentMaintenance({
       setCreateOpen(false);
       setForm({ category: 'PLUMBING', priority: 'MEDIUM', title: '', description: '' });
       await load();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to submit maintenance ticket');
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setSubmitting(false);
     }
@@ -428,8 +430,8 @@ export function ResidentAmenities({
     try {
       const data = await apiRequest<AmenityBooking[]>(`/api/v1/societies/${societyId}/amenity-bookings`);
       setBookings(data);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load bookings');
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -437,6 +439,7 @@ export function ResidentAmenities({
 
   useEffect(() => {
     void load();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load is recreated every render; the effect is meant to re-run only for the listed inputs
   }, [societyId]);
 
   const handleBook = async (e: React.FormEvent) => {
@@ -461,8 +464,8 @@ export function ResidentAmenities({
       });
       setBookModalAmenity(null);
       await load();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to complete amenity booking');
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setSubmitting(false);
     }
@@ -474,8 +477,8 @@ export function ResidentAmenities({
         method: 'DELETE',
       });
       await load();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to cancel booking');
+    } catch (err) {
+      setError(errorMessage(err));
     }
   };
 
@@ -675,8 +678,8 @@ export function AdminAnnouncementsManager({ societyId }: { societyId: string }) 
     try {
       const data = await apiRequest<Announcement[]>(`/api/v1/societies/${societyId}/announcements`);
       setAnnouncements(data);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load announcements');
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -684,6 +687,7 @@ export function AdminAnnouncementsManager({ societyId }: { societyId: string }) 
 
   useEffect(() => {
     void load();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load is recreated every render; the effect is meant to re-run only for the listed inputs
   }, [societyId]);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -697,8 +701,8 @@ export function AdminAnnouncementsManager({ societyId }: { societyId: string }) 
       setCreateOpen(false);
       setForm({ title: '', content: '', category: 'GENERAL', pinned: false });
       await load();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to publish announcement');
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setSubmitting(false);
     }
@@ -710,8 +714,8 @@ export function AdminAnnouncementsManager({ societyId }: { societyId: string }) 
         method: 'DELETE',
       });
       await load();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to delete announcement');
+    } catch (err) {
+      setError(errorMessage(err));
     }
   };
 
@@ -806,7 +810,7 @@ export function AdminAnnouncementsManager({ societyId }: { societyId: string }) 
                 className="select"
                 style={{ width: '100%' }}
                 value={form.category}
-                onChange={(e) => setForm({ ...form, category: e.target.value as any })}
+                onChange={(e) => setForm({ ...form, category: e.target.value as Announcement['category'] })}
               >
                 <option value="GENERAL">General Notice</option>
                 <option value="MAINTENANCE">Maintenance & Outages</option>
@@ -872,8 +876,8 @@ export function AdminHelpdeskManager({ societyId }: { societyId: string }) {
     try {
       const data = await apiRequest<MaintenanceTicket[]>(`/api/v1/societies/${societyId}/maintenance-tickets`);
       setTickets(data);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load tickets');
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -881,6 +885,7 @@ export function AdminHelpdeskManager({ societyId }: { societyId: string }) {
 
   useEffect(() => {
     void load();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load is recreated every render; the effect is meant to re-run only for the listed inputs
   }, [societyId]);
 
   const handleUpdate = async (e: React.FormEvent) => {
@@ -896,8 +901,8 @@ export function AdminHelpdeskManager({ societyId }: { societyId: string }) {
       });
       setEditTicket(null);
       await load();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to update ticket');
+    } catch (err) {
+      setError(errorMessage(err));
     }
   };
 
@@ -1032,8 +1037,8 @@ export function AdminAmenitiesManager({ societyId }: { societyId: string }) {
     try {
       const data = await apiRequest<AmenityBooking[]>(`/api/v1/societies/${societyId}/amenity-bookings`);
       setBookings(data);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load bookings');
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -1041,6 +1046,7 @@ export function AdminAmenitiesManager({ societyId }: { societyId: string }) {
 
   useEffect(() => {
     void load();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load is recreated every render; the effect is meant to re-run only for the listed inputs
   }, [societyId]);
 
   const handleCancel = async (bookingId: string) => {
@@ -1049,8 +1055,8 @@ export function AdminAmenitiesManager({ societyId }: { societyId: string }) {
         method: 'DELETE',
       });
       await load();
-    } catch (err: any) {
-      setError(err?.message || 'Failed to cancel booking');
+    } catch (err) {
+      setError(errorMessage(err));
     }
   };
 
@@ -1148,8 +1154,8 @@ export function ResidentInvoicesView({ societyId }: { societyId: string }) {
     try {
       const data = await apiRequest<MaintenanceInvoice[]>(`/api/v1/societies/${societyId}/invoices`);
       setInvoices(data);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load maintenance invoices');
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -1157,6 +1163,7 @@ export function ResidentInvoicesView({ societyId }: { societyId: string }) {
 
   useEffect(() => {
     void load();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load is recreated every render; the effect is meant to re-run only for the listed inputs
   }, [societyId]);
 
   const handlePay = async (e: React.FormEvent) => {
@@ -1181,8 +1188,8 @@ export function ResidentInvoicesView({ societyId }: { societyId: string }) {
       );
       setPayingInvoice(null);
       await load();
-    } catch (err: any) {
-      alert(err?.message || 'Payment gateway failed');
+    } catch (err) {
+      alert(errorMessage(err));
     } finally {
       setSubmitting(false);
     }
@@ -1320,8 +1327,8 @@ export function AdminInvoicesManager({
     try {
       const data = await apiRequest<MaintenanceInvoice[]>(`/api/v1/societies/${societyId}/invoices`);
       setInvoices(data);
-    } catch (err: any) {
-      setError(err?.message || 'Failed to load invoices');
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -1329,6 +1336,7 @@ export function AdminInvoicesManager({
 
   useEffect(() => {
     void load();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load is recreated every render; the effect is meant to re-run only for the listed inputs
   }, [societyId]);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -1354,8 +1362,8 @@ export function AdminInvoicesManager({
       setDescription('');
       setDueDate('');
       await load();
-    } catch (err: any) {
-      alert(err?.message || 'Failed to generate invoice');
+    } catch (err) {
+      alert(errorMessage(err));
     } finally {
       setSubmitting(false);
     }
@@ -1368,8 +1376,8 @@ export function AdminInvoicesManager({
         method: 'PATCH',
       });
       await load();
-    } catch (err: any) {
-      alert(err?.message || 'Failed to cancel invoice');
+    } catch (err) {
+      alert(errorMessage(err));
     }
   };
 

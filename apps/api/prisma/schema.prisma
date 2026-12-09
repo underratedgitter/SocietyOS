@@ -279,6 +279,7 @@ model Flat {
   maintenanceTickets MaintenanceTicket[]
   amenityBookings AmenityBooking[]
   maintenanceInvoices MaintenanceInvoice[]
+  pollVotes   PollVote[]
 
   @@unique([buildingId, flatNumber])
 }
@@ -870,15 +871,20 @@ model PollVote {
   id      String @id @default(uuid()) @db.Uuid
   pollId  String @map("poll_id") @db.Uuid
   userId  String? @map("user_id") @db.Uuid
+  /// One ballot per flat; userId is whoever cast or last changed it. Null only on ballots that
+  /// predate per-flat voting and could not be assigned to a flat.
+  flatId  String? @map("flat_id") @db.Uuid
   choices Int[]
 
   poll Poll @relation(fields: [pollId], references: [id], onDelete: Cascade)
   user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  flat Flat? @relation(fields: [flatId], references: [id], onDelete: SetNull)
 
-  // Partial unique index on (poll_id, user_id) WHERE user_id IS NOT NULL lives in the
+  // Partial unique index on (poll_id, flat_id) WHERE flat_id IS NOT NULL lives in the
   // migration SQL (Prisma cannot express partial indexes without trying to drop them).
   @@index([pollId, userId])
   @@index([userId])
+  @@index([flatId])
   @@map("poll_votes")
 }
 

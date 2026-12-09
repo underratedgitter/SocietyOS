@@ -250,6 +250,26 @@ kiosk is intentionally minimal and designed for a full-screen gate terminal.
 CSP, frame denial, `nosniff`, referrer policy and a permissions policy are set
 in `next.config.ts`; the kiosk enables camera only for QR scanning.
 
+## Database connections
+
+Each API process uses a Prisma pool of `DATABASE_CONNECTION_LIMIT` connections
+(default 10) and waits `DATABASE_POOL_TIMEOUT` seconds (default 10) for a free
+one; both can also be set in `DATABASE_URL`, which wins. Every query runs in a
+short transaction that sets the tenant context, so a request that fans out many
+queries holds many connections: the society overview reads its counters in one
+query for that reason. List endpoints that can grow without bound
+(`GET /societies/:id/residents` and `/flats`) return a plain array by default and
+a `{ items, nextCursor }` page when `limit` (1-100) or `cursor` is sent.
+
+## Sign-in limits
+
+Five failed attempts per address and account lock that address out of that account
+for 15 minutes, so an attacker cannot lock the real user out from elsewhere.
+Attempts spread over many addresses are bounded by an account-wide ceiling of 20 per
+15 minutes, and 20 per address across accounts. The account-wide ceiling still lets
+an attacker using four or more addresses lock an account for 15 minutes; MFA and the
+daily MFA cap are unaffected.
+
 ## Background work
 
 Two in-process loops keep the pilot simple:
@@ -258,8 +278,15 @@ Two in-process loops keep the pilot simple:
   deadline-driven updates. It never opens a gate.
 - `NotificationsService` drains a PostgreSQL outbox every 5 seconds, claiming
   rows with a conditional update, retrying with linear backoff and capping at
-  five attempts. Delivery uses an HMAC-signed webhook if configured; otherwise
-  the notification remains durable and is logged.
+  five attempts. Each channel (push, SMS, WhatsApp, email) drains in its own
+  lane with at most four deliveries in flight, oldest first, and every channel
+  send is cut off after 8 seconds and retried like any other failure. A hanging
+  provider therefore delays only its own channel. Delivery uses an HMAC-signed
+  webhook if configured; otherwise the notification remains durable and is logged.
+- `MaintenanceService` marks exhausted passes with one set-based `UPDATE`, and
+  evicts the gate's cached biometric templates for every user whose biometrics
+  it removes. The cache is per process, so other API replicas keep serving a
+  template until they restart.
 
 Before running multiple API replicas, move both loops to a queue with a
 distributed lock and make MQTT acknowledgement handling single-consumer or

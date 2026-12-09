@@ -17,7 +17,6 @@ import type { RelativeMember } from './types';
 
 export function RelativesManagementView({
   flatId,
-  societyId,
 }: {
   flatId: string;
   societyId: string;
@@ -201,7 +200,7 @@ export function RelativesManagementView({
         <RegisterRelativeModal
           flatId={flatId}
           onClose={() => setRegisterModalOpen(false)}
-          onRegistered={(rel, pass) => {
+          onRegistered={(rel) => {
             setToast({ message: `Registered ${rel.name} (${rel.relation}) with active entry pass!` });
             loadData();
           }}

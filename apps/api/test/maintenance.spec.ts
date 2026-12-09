@@ -15,6 +15,7 @@ const AGE_RETENTION_VARS = [
 describe('MaintenanceService', () => {
   let mockPrisma: any;
   let service: MaintenanceService;
+  let biometrics: { evictUser: jest.Mock };
 
   beforeEach(() => {
     delete process.env.CREDENTIAL_RETENTION_DAYS;
@@ -90,7 +91,8 @@ describe('MaintenanceService', () => {
         update: jest.fn().mockResolvedValue({}),
       },
     };
-    service = new MaintenanceService(mockPrisma);
+    biometrics = { evictUser: jest.fn() };
+    service = new MaintenanceService(mockPrisma, biometrics as any);
   });
 
   afterEach(() => {
@@ -118,6 +120,18 @@ describe('MaintenanceService', () => {
 
     // The second caller must not return on the first pass's flag: it sees data written after that pass began.
     expect(mockPrisma.gateCommand.updateMany).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks every exhausted pass with one set-based UPDATE instead of scanning a page of rows', async () => {
+    await service.sweep();
+
+    const statements = mockPrisma.$executeRaw.mock.calls.map(([sql]: [TemplateStringsArray]) => sql.join('?'));
+    const update = statements.find((sql: string) => sql.includes('"VisitorPass"') && sql.includes('EXHAUSTED'));
+    expect(update).toMatch(/status = 'ACTIVE'/);
+    expect(update).toMatch(/"usedCount" >= "maxUses"/);
+    expect(mockPrisma.visitorPass.findMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { status: 'ACTIVE' } }),
+    );
   });
 
   it('does not anonymize repeat visitors who still hold a pass inside the retention window', async () => {
@@ -389,9 +403,7 @@ describe('MaintenanceService', () => {
   describe('DPDP retention cutoffs with fake clocks', () => {
     it('uses configurable cutoffs for visitors/passes (180d), events (365d), sessions (7d) and idempotency (0d)', async () => {
       jest.useFakeTimers().setSystemTime(new Date('2028-07-01T12:00:00Z'));
-      mockPrisma.visitorPass.findMany
-        .mockResolvedValueOnce([]) // exhausted active passes check
-        .mockResolvedValueOnce([{ id: 'pass-old-1' }]); // expired passes past 180d
+      mockPrisma.visitorPass.findMany.mockResolvedValueOnce([{ id: 'pass-old-1' }]); // expired passes past 180d
 
       await service.sweep();
 
@@ -494,6 +506,26 @@ describe('MaintenanceService', () => {
         data: [{ deviceId: 'dev-1', kind: 'DELETE_USER', payload: { deviceUserId: '101' } }],
       });
       expect(mockPrisma.biometricIdentity.delete).toHaveBeenCalledWith({ where: { id: 'bio-1' } });
+    });
+
+    it('evicts cached templates of every user whose biometrics it removed, so they stop working at once', async () => {
+      mockPrisma.$queryRaw.mockResolvedValueOnce([
+        { societyId: 'soc-1', userId: 'user-1' },
+        { societyId: 'soc-2', userId: 'user-2' },
+      ]);
+
+      await service.sweep();
+
+      expect(biometrics.evictUser.mock.calls).toEqual([['soc-1', 'user-1'], ['soc-2', 'user-2']]);
+    });
+
+    it('keeps the cache when the removal did not commit', async () => {
+      mockPrisma.$queryRaw.mockResolvedValueOnce([{ societyId: 'soc-1', userId: 'user-1' }]);
+      mockPrisma.biometricTemplate.deleteMany.mockRejectedValueOnce(new Error('db down'));
+
+      await service.sweep();
+
+      expect(biometrics.evictUser).not.toHaveBeenCalled();
     });
   });
 });

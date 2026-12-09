@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { getEnv } from '../config';
 import { capMockStore, maskPhone } from './redaction';
+import { NotificationPayload } from './notification-payload';
 
 export interface SentWhatsappRecord {
   to: string;
@@ -9,7 +10,7 @@ export interface SentWhatsappRecord {
   provider: string;
   timestamp: string;
   messageId?: string;
-  payload?: Record<string, any>;
+  payload?: NotificationPayload;
 }
 
 @Injectable()
@@ -29,7 +30,7 @@ export class WhatsappDispatcherService {
     return cleaned ? `+${cleaned}` : '';
   }
 
-  formatMessage(template: string, payload: Record<string, any>): string {
+  formatMessage(template: string, payload: NotificationPayload): string {
     switch (template) {
       case 'VISITOR_PASS_ISSUED': {
         const flat = payload.flatNumber ? `Flat ${payload.flatNumber}` : 'Residence';
@@ -99,7 +100,7 @@ export class WhatsappDispatcherService {
   async sendWhatsapp(
     to: string,
     template: string,
-    payload: Record<string, any>,
+    payload: NotificationPayload,
   ): Promise<{ success: boolean; messageId: string; provider: string }> {
     const normalizedPhone = this.normalizePhoneNumber(to);
     const message = this.formatMessage(template, payload);

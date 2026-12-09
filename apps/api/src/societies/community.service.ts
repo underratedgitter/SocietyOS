@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { AuthzService } from '../common/authz.service';
 import { AuditService } from '../common/audit.service';
@@ -87,7 +88,7 @@ export class CommunityService {
   // =========================================================================
 
   async listTickets(user: JwtUser, role: string, societyId: string, flatId?: string) {
-    const where: any = { societyId };
+    const where: Prisma.MaintenanceTicketWhereInput = { societyId };
 
     if (role === 'RESIDENT') {
       if (flatId) {
@@ -115,7 +116,8 @@ export class CommunityService {
             building: { select: { name: true } },
           },
         },
-        createdBy: { select: { name: true, email: true } },
+        // Guards and housemates see who reported a ticket, not their contact details.
+        createdBy: { select: { name: true, ...(role === 'SOCIETY_ADMIN' ? { email: true } : {}) } },
       },
     });
   }
@@ -211,7 +213,7 @@ export class CommunityService {
   async listBookings(user: JwtUser, societyId: string, flatId?: string) {
     const context = await this.authz.society(user.sub, societyId);
 
-    let targetFlatId: string | undefined = flatId;
+    const targetFlatId: string | undefined = flatId;
     let allowedFlatIds: string[] | undefined = undefined;
 
     if (context.role === 'RESIDENT') {
@@ -385,7 +387,7 @@ export class CommunityService {
       throw AppException.forbidden('FORBIDDEN_ROLE', 'Only residents and administrators can view invoices');
     }
 
-    const where: any = { societyId };
+    const where: Prisma.MaintenanceInvoiceWhereInput = { societyId };
 
     if (role === 'RESIDENT') {
       if (flatId) {

@@ -284,6 +284,7 @@ export class RelativesService {
     let pin = this.credentials.generatePin();
     let qr = this.credentials.generateQrToken();
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- assigned in the retry loop below; the shape is the created pass
     let pass: any;
     for (let attempt = 0; attempt < 5; attempt++) {
       try {
@@ -327,8 +328,8 @@ export class RelativesService {
           },
         });
         break;
-      } catch (err: any) {
-        if ((err?.code === 'P2002' || String(err).includes('credentialHash')) && attempt < 4) {
+      } catch (err) {
+        if (((err as { code?: string }).code === 'P2002' || String(err).includes('credentialHash')) && attempt < 4) {
           pin = this.credentials.generatePin();
           qr = this.credentials.generateQrToken();
           continue;

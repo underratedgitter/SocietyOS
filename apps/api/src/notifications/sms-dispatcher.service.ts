@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { getEnv } from '../config';
 import { capMockStore, maskPhone } from './redaction';
+import { NotificationPayload } from './notification-payload';
 
 export interface SentSmsRecord {
   to: string;
@@ -38,7 +39,7 @@ export class SmsDispatcherService {
     return cleaned ? `+${cleaned}` : '';
   }
 
-  formatMessage(template: string, payload: Record<string, any>): string {
+  formatMessage(template: string, payload: NotificationPayload): string {
     switch (template) {
       case 'VISITOR_PASS_ISSUED': {
         const flat = payload.flatNumber ? `Flat ${payload.flatNumber}` : 'the residence';
@@ -84,7 +85,7 @@ export class SmsDispatcherService {
   async sendSms(
     to: string,
     template: string,
-    payload: Record<string, any>,
+    payload: NotificationPayload,
   ): Promise<{ success: boolean; messageId: string; provider: string }> {
     const normalizedPhone = this.normalizePhoneNumber(to);
     const message = this.formatMessage(template, payload);

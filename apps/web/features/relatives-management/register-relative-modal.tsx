@@ -29,7 +29,7 @@ export function RegisterRelativeModal({
 }: {
   flatId: string;
   onClose: () => void;
-  onRegistered: (relative: RelativeMember, pass?: any) => void;
+  onRegistered: (relative: RelativeMember, pass?: Awaited<ReturnType<typeof registerRelative>>['initialPass']) => void;
 }) {
   const [name, setName] = useState('');
   const [relation, setRelation] = useState('Parents');

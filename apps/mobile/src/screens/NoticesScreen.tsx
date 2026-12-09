@@ -61,6 +61,7 @@ export function NoticesScreen() {
     return () => {
       active = false;
     };
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- cacheScope is derived from scopeId
   }, [scopeId]);
 
   const loadNotices = useCallback(async () => {

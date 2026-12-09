@@ -1,6 +1,5 @@
 import { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { AppException } from '../src/common/app.exception';
 import { AuthzService } from '../src/common/authz.service';

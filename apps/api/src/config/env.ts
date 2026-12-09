@@ -17,6 +17,10 @@ export interface AppEnv {
   isProduction: boolean;
   port: number;
   databaseUrl: string;
+  /** Prisma pool size per API process; a connection_limit already in DATABASE_URL wins. */
+  databaseConnectionLimit: number;
+  /** Seconds a query waits for a free pooled connection before failing. */
+  databasePoolTimeoutSeconds: number;
   migrationDatabaseUrl: string;
   redisUrl?: string;
   oidc?: OidcConfig;
@@ -416,6 +420,8 @@ export function loadEnv(): AppEnv {
     isProduction,
     port: int('API_PORT', 4000),
     databaseUrl,
+    databaseConnectionLimit: boundedInt('DATABASE_CONNECTION_LIMIT', 10, 1, 500),
+    databasePoolTimeoutSeconds: boundedInt('DATABASE_POOL_TIMEOUT', 10, 1, 600),
     migrationDatabaseUrl,
     redisUrl,
     oidc: oidcConfig(isProduction, webUrl, redisUrl),
