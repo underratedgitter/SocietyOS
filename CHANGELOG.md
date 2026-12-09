@@ -32,6 +32,11 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Added
 
+- Bulk onboarding from CSV: an admin *Import* tab with a downloadable template, and
+  `POST /societies/:societyId/import/preview` and `/commit`. The preview reports row
+  errors, warnings and would-create/skip counts; the commit is a single transaction
+  that is safe to re-run. Residents are created as pending registrations with no
+  password and no notification, and the audit entry records counts only.
 - Administrator approval for self-registered residents: the Residents tab shows the
   requested flat and can approve (links the flat and activates the membership) or
   reject (disables it), with both decisions audit-logged.

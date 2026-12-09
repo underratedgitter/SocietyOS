@@ -5,3 +5,4 @@ export * from './public-directory';
 export type * from './directory';
 
 export type * from './polls-expenses';
+export type * from './onboarding-import';

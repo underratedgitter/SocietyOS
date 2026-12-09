@@ -19,6 +19,7 @@ import {
   Settings2,
   Shield,
   Ticket,
+  Upload,
   Users,
   Wrench,
   X,
@@ -81,6 +82,7 @@ import {
 } from '@/components/admin/forms';
 import { SocietySettings } from '@/components/admin/settings';
 import { BiometricIdentities } from '@/components/admin/biometric-ids';
+import { OnboardingImport } from '@/components/admin/onboarding-import';
 
 import { Polls } from '@/components/polls';
 import { Expenses } from '@/components/expenses';
@@ -97,6 +99,7 @@ const NAV: NavItem[] = [
   { id: 'residents', label: 'Residents', icon: Users },
   { id: 'staff', label: 'Security team', icon: Shield },
   { id: 'buildings', label: 'Buildings & flats', icon: Building2 },
+  { id: 'import', label: 'Import', icon: Upload },
   { id: 'devices', label: 'Gates & devices', icon: Cpu },
   { id: 'logs', label: 'Access log', icon: ScrollText },
   { id: 'settings', label: 'Settings', icon: Settings2 },
@@ -438,7 +441,9 @@ function AdminWorkspace() {
                             ? 'Schedule polls and review results.'
                             : tab === 'expenses'
                               ? 'Record expenses and review monthly finances.'
-                              : tab === 'residents'
+                              : tab === 'import'
+                                ? 'Add buildings, flats and residents from a spreadsheet.'
+                                : tab === 'residents'
                                 ? 'The people who call this society home, and the flats they are linked to.'
                                 : tab === 'staff'
                                   ? 'Administrators and guards who can operate the gates.'
@@ -539,6 +544,8 @@ function AdminWorkspace() {
           <Polls key={societyId} societyId={societyId} buildings={data.buildings} />
         ) : tab === 'expenses' && activeSociety ? (
           <Expenses key={societyId} societyId={societyId} timezone={timezone} admin />
+        ) : tab === 'import' && societyId ? (
+          <OnboardingImport key={societyId} societyId={societyId} onImported={reload} />
         ) : tab === 'residents' ? (
           <>
             <ResidentsTab
