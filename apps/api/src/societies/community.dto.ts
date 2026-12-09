@@ -99,9 +99,6 @@ export class CreateAmenityBookingDto {
   guestCount?: number;
 }
 
-export const INVOICE_STATUSES = ['PENDING', 'PAID', 'OVERDUE', 'CANCELLED'] as const;
-export type InvoiceStatusType = (typeof INVOICE_STATUSES)[number];
-
 export class CreateMaintenanceInvoiceDto {
   @IsUUID()
   flatId!: string;
