@@ -16,6 +16,12 @@ export const PushProtocol = (protocol: DeviceProtocol): MethodDecorator & ClassD
   SetMetadata(PUSH_PROTOCOL_KEY, protocol);
 
 /** Hard cap on push request bodies (Hikvision multipart events can carry a picture). */
+/**
+ * Protocols authenticated by a token embedded in the push URL. That URL is configured on the
+ * terminal and can leak through its web UI or logs, so DeviceAuthGuard refuses these tokens.
+ */
+export const PUSH_URL_PROTOCOLS: ReadonlySet<DeviceProtocol> = new Set<DeviceProtocol>(['HIKVISION_ISAPI', 'DAHUA_HTTP']);
+
 export const PUSH_MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const PUSH_RATE_LIMIT_PER_MINUTE = 120;
 export const PUSH_FAILED_AUTH_PER_MINUTE = 30;

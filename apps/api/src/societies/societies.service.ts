@@ -418,6 +418,7 @@ export class SocietiesService {
       email: context.role === 'SOCIETY_ADMIN' ? membership.user.email : undefined,
       phone: context.role === 'SOCIETY_ADMIN' ? membership.user.phone : undefined,
       status: membership.status,
+      requestedRelationship: membership.requestedRelationship,
       requestedFlat: membership.requestedFlat
         ? {
             id: membership.requestedFlat.id,
@@ -490,13 +491,10 @@ export class SocietiesService {
     if (!flat || flat.building.societyId !== societyId) {
       throw AppException.unprocessable('INVALID_FLAT', 'The selected flat does not belong to this society');
     }
-    const relationship = dto.relationship ?? membership.requestedRelationship ?? 'OWNER';
+    const relationship = dto.relationship ?? membership.requestedRelationship ?? 'FAMILY';
 
     const result = await this.prisma.$transaction(async (tx) => {
-      await tx.societyMembership.update({
-        where: { id: membership.id },
-        data: { status: 'ACTIVE', requestedFlatId: null, requestedRelationship: null },
-      });
+      await this.claimPendingRegistration(tx, membership.id, 'ACTIVE');
 
       const existing = await tx.residentFlatMembership.findUnique({
         where: { flatId_userId: { flatId, userId } },
@@ -556,10 +554,7 @@ export class SocietiesService {
     }
 
     await this.prisma.$transaction(async (tx) => {
-      await tx.societyMembership.update({
-        where: { id: membership.id },
-        data: { status: 'DISABLED', requestedFlatId: null, requestedRelationship: null },
-      });
+      await this.claimPendingRegistration(tx, membership.id, 'DISABLED');
       await tx.auditLog.create({
         data: {
           societyId,
@@ -737,6 +732,14 @@ export class SocietiesService {
           },
         });
       } else if (membership.status !== 'ACTIVE') {
+        // A disabled (rejected or removed) or pending membership is an administrator decision;
+        // a resident adding household members must not be able to overturn it.
+        if (input.actorRole !== 'SOCIETY_ADMIN') {
+          throw AppException.conflict(
+            'MEMBERSHIP_NOT_ACTIVE',
+            'This person is not an active member of the society. Ask a society administrator to add them.',
+          );
+        }
         await tx.societyMembership.update({
           where: { id: membership.id },
           data: { status: 'ACTIVE' },
@@ -783,6 +786,24 @@ export class SocietiesService {
         temporaryPassword: created.temporaryPassword,
       };
     });
+  }
+
+  /**
+   * Decides a pending registration only if it is still pending, so two administrators acting at
+   * once cannot both approve, or approve and reject; the loser gets 409 and its transaction rolls back.
+   */
+  private async claimPendingRegistration(
+    tx: Prisma.TransactionClient,
+    membershipId: string,
+    status: 'ACTIVE' | 'DISABLED',
+  ): Promise<void> {
+    const claimed = await tx.societyMembership.updateMany({
+      where: { id: membershipId, status: 'PENDING_APPROVAL' },
+      data: { status, requestedFlatId: null, requestedRelationship: null },
+    });
+    if (claimed.count !== 1) {
+      throw AppException.conflict('NOT_PENDING_APPROVAL', 'This resident is not awaiting approval');
+    }
   }
 
   private assertTimezone(timezone: string): void {

@@ -53,6 +53,19 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Fixed
 
+- Self-registration without a relationship now records FAMILY, matching the
+  registration response, instead of OWNER. Approving and rejecting a pending
+  resident are atomic: a registration another administrator already decided
+  returns 409 `NOT_PENDING_APPROVAL`. The Residents tab shows the requested
+  relationship.
+- Limited `POST /auth/change-password` to five attempts per user per 15
+  minutes, failing closed when the rate-limit store is unavailable.
+- Hikvision ISAPI and Dahua HTTP push-URL tokens are no longer accepted as
+  bearer tokens on the native device API (`/device-api/*`, `/access/verify`),
+  which exposed edge-sync credential and biometric hashes.
+- Residents can no longer reactivate a disabled, pending or invited society
+  membership by adding that person as a household member; only a society
+  administrator can (409 `MEMBERSHIP_NOT_ACTIVE`).
 - Moved bcrypt login verification off the API event loop so concurrent sign-ins
   no longer stall unrelated requests.
 - Ran a fresh maintenance pass for sweeps requested while another pass was
