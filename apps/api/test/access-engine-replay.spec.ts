@@ -348,4 +348,120 @@ describe('AccessEngineService replay protection', () => {
       expect(rateLimit.hit).not.toHaveBeenCalledWith(guessKey, expect.anything(), expect.anything());
     });
   });
+
+  describe('denial decisions', () => {
+    const passOf = async (prisma: ReturnType<typeof buildPrisma>) => (await prisma.visitorPassCredential.findFirst()).pass;
+    const expectNothingConsumedOrOpened = (
+      prisma: ReturnType<typeof buildPrisma>,
+      mqtt: { publishCommand: jest.Mock },
+    ) => {
+      expect(prisma.visitorPass.updateMany).not.toHaveBeenCalled();
+      expect(prisma.visitorPassUse.create).not.toHaveBeenCalled();
+      expect(prisma.gateCommand.create).not.toHaveBeenCalled();
+      expect(mqtt.publishCommand).not.toHaveBeenCalled();
+    };
+
+    it.each([
+      ['has expired', { validUntil: new Date(Date.now() - 1000) }, 'PASS_EXPIRED'],
+      ['is not valid yet', { validFrom: new Date(Date.now() + 60_000) }, 'PASS_NOT_YET_VALID'],
+      ['was revoked', { status: 'REVOKED' }, 'PASS_REVOKED'],
+      ['awaits approval', { status: 'PENDING_APPROVAL' }, 'APPROVAL_REQUIRED'],
+      ['has no entries left', { usedCount: 5 }, 'PASS_ALREADY_USED'],
+      ['belongs to another society', { societyId: 'other-society' }, 'WRONG_SOCIETY'],
+      ['is not valid at this access point', { accessPoints: [{ accessPointId: 'other-ap' }] }, 'WRONG_ACCESS_POINT'],
+    ])('denies a pass that %s without using it or opening the gate', async (_label, change, reasonCode) => {
+      const prisma = buildPrisma();
+      Object.assign(await passOf(prisma), change);
+      const { engine, mqtt } = buildEngine(prisma);
+
+      const res = await engine.verify(deviceCtx('req-deny'));
+
+      expect(res).toMatchObject({ decision: 'DENIED', reasonCode });
+      expect(res.commandId).toBeUndefined();
+      expectNothingConsumedOrOpened(prisma, mqtt);
+    });
+
+    it('denies a credential that matches no pass', async () => {
+      const prisma = buildPrisma();
+      prisma.visitorPassCredential.findFirst.mockResolvedValue(null);
+      const { engine, mqtt } = buildEngine(prisma);
+
+      await expect(engine.verify(deviceCtx('req-unknown'))).resolves.toMatchObject({
+        decision: 'DENIED',
+        reasonCode: 'INVALID_CREDENTIAL',
+      });
+      expectNothingConsumedOrOpened(prisma, mqtt);
+    });
+
+    it.each([
+      ['an access point outside the society', (p: ReturnType<typeof buildPrisma>) => p.accessPoint.findFirst.mockResolvedValue(null), 'WRONG_ACCESS_POINT'],
+      ['a device of another society', (p: ReturnType<typeof buildPrisma>) => p.device.findUnique.mockResolvedValue({ id: DEVICE, societyId: 'other', status: 'ACTIVE' }), 'DEVICE_DISABLED'],
+      ['a device that is not active', (p: ReturnType<typeof buildPrisma>) => p.device.findUnique.mockResolvedValue({ id: DEVICE, societyId: SOCIETY, status: 'REVOKED' }), 'DEVICE_DISABLED'],
+      ['a device not wired to the access point', (p: ReturnType<typeof buildPrisma>) => p.deviceAccessPoint.findUnique.mockResolvedValue(null), 'WRONG_ACCESS_POINT'],
+      ['a device without a command credential', (p: ReturnType<typeof buildPrisma>) => p.deviceCredential.findFirst.mockResolvedValue(null), 'CONTROLLER_UNAVAILABLE'],
+    ])('denies a valid pass presented at %s and leaves it unused', async (_label, arrange, reasonCode) => {
+      const prisma = buildPrisma();
+      arrange(prisma);
+      const { engine, mqtt } = buildEngine(prisma);
+
+      const res = await engine.verify(deviceCtx('req-device'));
+
+      expect(res).toMatchObject({ decision: 'DENIED', reasonCode });
+      expectNothingConsumedOrOpened(prisma, mqtt);
+    });
+
+    it.each([
+      ['revoked', { status: 'REVOKED' }, 'PASS_REVOKED'],
+      ['expired', { validUntil: new Date(Date.now() - 1000) }, 'PASS_EXPIRED'],
+      ['used up by a concurrent scan', { usedCount: 5 }, 'PASS_ALREADY_USED'],
+    ])('reports the real reason when the pass was %s between the check and the redemption', async (_label, change, reasonCode) => {
+      const prisma = buildPrisma();
+      const pass = await passOf(prisma);
+      prisma.visitorPass.updateMany.mockResolvedValue({ count: 0 });
+      prisma.visitorPass.findUnique.mockResolvedValue({ ...pass, ...change });
+      const { engine, mqtt } = buildEngine(prisma);
+
+      const res = await engine.verify(deviceCtx('req-race'));
+
+      expect(res).toMatchObject({ decision: 'DENIED', reasonCode });
+      expect(prisma.visitorPassUse.create).not.toHaveBeenCalled();
+      expect(prisma.gateCommand.create).not.toHaveBeenCalled();
+      expect(mqtt.publishCommand).not.toHaveBeenCalled();
+    });
+
+    it('honours a pass up to and including its last millisecond, not after', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'setTimeout', 'clearTimeout'] });
+      try {
+        const lastMs = new Date('2026-06-01T10:00:00.000Z');
+        const prisma = buildPrisma();
+        Object.assign(await passOf(prisma), { validFrom: new Date('2026-06-01T09:00:00.000Z'), validUntil: lastMs });
+        const { engine } = buildEngine(prisma);
+
+        jest.setSystemTime(lastMs);
+        await expect(engine.verify(deviceCtx('req-edge-1'))).resolves.toMatchObject({ decision: 'AUTHORIZED' });
+        jest.setSystemTime(new Date(lastMs.getTime() + 1));
+        await expect(engine.verify(deviceCtx('req-edge-2'))).resolves.toMatchObject({
+          decision: 'DENIED',
+          reasonCode: 'PASS_EXPIRED',
+        });
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('lets a guard console entry through without issuing a gate command', async () => {
+      const prisma = buildPrisma();
+      const { engine, mqtt } = buildEngine(prisma);
+
+      const res = await engine.verify(
+        deviceCtx('req-guard', { source: 'GUARD_CONSOLE', deviceId: undefined, deviceUid: undefined, actorUserId: 'guard-1' }),
+      );
+
+      expect(res).toMatchObject({ decision: 'AUTHORIZED', reasonCode: 'VALID_VISITOR_PASS' });
+      expect(res.commandId).toBeUndefined();
+      expect(prisma.visitorPassUse.create).toHaveBeenCalledTimes(1);
+      expect(prisma.gateCommand.create).not.toHaveBeenCalled();
+      expect(mqtt.publishCommand).not.toHaveBeenCalled();
+    });
+  });
 });
