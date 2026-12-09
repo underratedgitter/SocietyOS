@@ -17,6 +17,7 @@ import { mergeVisitorPolicy, visitorPolicy } from './policy';
 import {
   AddFlatMemberDto,
   ApproveResidentDto,
+  BulkApproveResidentsDto,
   CreateBuildingDto,
   CreateFlatDto,
   CreateGuardDto,
@@ -559,6 +560,34 @@ export class SocietiesService {
     });
 
     return result;
+  }
+
+  /**
+   * Approves several pending residents using each registration's requested flat and relationship.
+   * Every resident goes through approveResident, so tenant scoping, the claim against concurrent
+   * decisions and the per-resident audit entry are identical to a single approval. It is not
+   * all-or-nothing: a resident that cannot be approved is reported with its error code and the
+   * rest still proceed.
+   */
+  async bulkApproveResidents(
+    caller: JwtUser,
+    actorRole: string,
+    societyId: string,
+    dto: BulkApproveResidentsDto,
+  ) {
+    await this.authz.society(caller.sub, societyId, ['SOCIETY_ADMIN']);
+    const results: Array<{ userId: string; status: 'APPROVED' } | { userId: string; status: 'FAILED'; code: string }> = [];
+    for (const userId of dto.userIds) {
+      try {
+        await this.approveResident(caller, actorRole, societyId, userId, {});
+        results.push({ userId, status: 'APPROVED' });
+      } catch (error) {
+        if (!(error instanceof AppException)) throw error;
+        results.push({ userId, status: 'FAILED', code: error.code });
+      }
+    }
+    const approved = results.filter((r) => r.status === 'APPROVED').length;
+    return { approved, failed: results.length - approved, results };
   }
 
   /** Rejects a self-registered resident. The account remains but cannot enter the society. */
