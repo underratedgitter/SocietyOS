@@ -393,12 +393,13 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  /** Removes plaintext credentials (PIN, and the pass link that carries the QR token). */
+  /** Removes plaintext credentials (PIN, and the pass and password-set links that carry a token). */
   private stripCredentials(payload: unknown): unknown {
     if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
       const copy = { ...(payload as Record<string, unknown>) };
       delete copy.pin;
       delete copy.passUrl;
+      delete copy.setPasswordUrl;
       return copy;
     }
     return payload;

@@ -165,6 +165,7 @@ All 38 tenant tables are protected:
 | Table | Why it stays unprotected | How it avoids leaking tenant data |
 | --- | --- | --- |
 | `User` | Global identity; sign-in must find a user before any society is known | No tenant columns. Society data is reached only through protected tables (`SocietyMembership`, `ResidentFlatMembership`) |
+| `PasswordSetToken` | A password-set invite is redeemed by its token before any society is known | Holds only the user id, a SHA-256 digest of a 256-bit secret and timestamps |
 | `Session` | Refresh tokens are validated before a society is known | Holds only the user id, token hash and user agent |
 | `OidcIdentity` | Provider subject links are global | Holds issuer, subject, email and user id |
 | `push_device_tokens` | A user's device tokens are global and are looked up by user | Holds only user-owned device tokens |
@@ -197,6 +198,7 @@ is set anywhere else.
 | `TENANT_RESOLVE` | `tenant-scope.ts` `ownerSocietyId` (flat, building, device, gate command); `visitor-passes.service.ts` `loadPassOr404`; `access.controller.ts` (three access-point lookups); `payments.service.ts` `scopeToInvoice` | The route names a row, not a society. Reads that one row (or its society id) to bind the request, and the caller then authorizes there. Inside an already-scoped request nothing is resolved | `rls.e2e-spec.ts` (passes, flats, Razorpay webhook), `access-flow`, `device-lifecycle` |
 | `PLATFORM_CREATE_SOCIETY` | `societies.service.ts` `createSociety` | Platform administrators create a society, its admin user and membership | `tenant-lifecycle` |
 | `PLATFORM_SOCIETY_DIRECTORY` | `societies.service.ts` `listMine` (platform admins only) | Platform administrators list every society | `rls.e2e-spec.ts` |
+| `PASSWORD_SET` | `auth.service.ts` `setPasswordWithToken` | A resident redeeming a password-set invite is not signed in and names no society. Reads the invite, updates the global user row and writes a society-less audit row | `password-set-invite` (unit test; not covered by the e2e suite) |
 | `PLATFORM_MFA_RESET` | `auth.service.ts` `resetMfa` | A platform administrator resets another user's MFA | `mfa` |
 | `BOOTSTRAP_ADMIN` | `cli/bootstrap-admin.ts` | Creates the first platform administrator and its society-less audit row, outside Nest | `bootstrap-admin` (the CLI runs as the app role against a policy-protected `AuditLog`) |
 | `MAINTENANCE_SWEEP` | `maintenance.service.ts` `sweep` | Expiry and retention run over every society | `rls.e2e-spec.ts`, `privacy` |

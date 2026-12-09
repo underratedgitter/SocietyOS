@@ -12,6 +12,7 @@ import { getEnv } from '../config';
 import { ACCESS_COOKIE, REFRESH_COOKIE } from './auth.constants';
 import { setAuthCookies } from './cookie.helper';
 import { readMfaChallenge } from './mfa-challenge';
+import { publicIpRateLimit } from '../registration/registration.service';
 
 export class LoginDto {
   @IsEmail()
@@ -53,6 +54,17 @@ export class ChangePasswordDto {
   @MinLength(8)
   @MaxLength(128)
   currentPassword!: string;
+
+  @IsString()
+  @MinLength(12)
+  @MaxLength(128)
+  newPassword!: string;
+}
+
+export class SetPasswordDto {
+  @IsString()
+  @MaxLength(200)
+  token!: string;
 
   @IsString()
   @MinLength(12)
@@ -116,6 +128,17 @@ export class AuthController {
     }
     if ('mfaRequired' in result) return result;
     return this.sessionResponse(req, res, result);
+  }
+
+  /** Public: the invite token is the credential. */
+  @Post('set-password')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async setPassword(@Body() dto: SetPasswordDto, @Req() req: AuthedRequest) {
+    const ip = req.ip || 'unknown';
+    const limit = await this.rateLimit.hit(`auth:set-password:ip:${ip}`, publicIpRateLimit(ip, 10, 500), 15 * 60, { failClosed: true });
+    if (!limit.allowed) throw AppException.tooMany();
+    return this.auth.setPasswordWithToken(dto.token, dto.newPassword);
   }
 
   @Post('mfa/verify')

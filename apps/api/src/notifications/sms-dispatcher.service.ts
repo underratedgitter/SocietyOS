@@ -48,6 +48,8 @@ export class SmsDispatcherService {
         const link = payload.passUrl ? ` Pass link: ${payload.passUrl}` : '';
         return `Your SocietyOS visitor pass for ${flat} is ready.${pin}${window}${link}`.trim();
       }
+      case 'RESIDENT_PASSWORD_INVITE':
+        return `SocietyOS: set your password to sign in: ${payload.setPasswordUrl}`;
       case 'VISITOR_PASS_APPROVED': {
         const flat = payload.flatNumber ? `Flat ${payload.flatNumber}` : 'the residence';
         const pin = payload.pin ? ` Entry PIN: ${payload.pin}.` : '';
