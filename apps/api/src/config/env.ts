@@ -48,6 +48,9 @@ export interface AppEnv {
   twilioFromPhone?: string;
   msg91AuthKey?: string;
   msg91SenderId?: string;
+  emailProvider: 'resend' | 'mock';
+  resendApiKey?: string;
+  emailFrom?: string;
   whatsappProvider: 'meta' | 'twilio' | 'mock';
   whatsappApiToken?: string;
   whatsappPhoneNumberId?: string;
@@ -283,7 +286,7 @@ export function loadEnv(): AppEnv {
     for (const name of [
       'POSTGRES_PASSWORD', 'JWT_ACCESS_SECRET', 'CREDENTIAL_HMAC_KEY', 'DEVICE_SECRET_ENC_KEY',
       'MQTT_PASSWORD', 'NOTIFICATION_WEBHOOK_SECRET', 'TWILIO_AUTH_TOKEN', 'MSG91_AUTH_KEY',
-      'WHATSAPP_API_TOKEN', 'EXPO_ACCESS_TOKEN', 'WEB_PUSH_PRIVATE_KEY', 'RAZORPAY_KEY_SECRET',
+      'WHATSAPP_API_TOKEN', 'RESEND_API_KEY', 'EXPO_ACCESS_TOKEN', 'WEB_PUSH_PRIVATE_KEY', 'RAZORPAY_KEY_SECRET',
       'RAZORPAY_WEBHOOK_SECRET', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET',
     ]) {
       rejectPlaceholder(name, process.env[name]?.trim());
@@ -380,6 +383,10 @@ export function loadEnv(): AppEnv {
   } else if (smsProvider === 'msg91') {
     requireInProduction(isProduction, 'SMS_PROVIDER=msg91', ['MSG91_AUTH_KEY', 'MSG91_SENDER_ID']);
   }
+  const emailProvider = oneOf('EMAIL_PROVIDER', ['resend', 'mock'] as const, 'mock');
+  if (emailProvider === 'resend') {
+    requireInProduction(isProduction, 'EMAIL_PROVIDER=resend', ['RESEND_API_KEY', 'EMAIL_FROM']);
+  }
   const whatsappProvider = oneOf('WHATSAPP_PROVIDER', ['meta', 'twilio', 'mock'] as const, 'mock');
   if (whatsappProvider === 'meta') {
     requireInProduction(isProduction, 'WHATSAPP_PROVIDER=meta', [
@@ -449,6 +456,9 @@ export function loadEnv(): AppEnv {
     twilioFromPhone: process.env.TWILIO_FROM_PHONE?.trim() || undefined,
     msg91AuthKey: process.env.MSG91_AUTH_KEY?.trim() || undefined,
     msg91SenderId: process.env.MSG91_SENDER_ID?.trim() || undefined,
+    emailProvider,
+    resendApiKey: process.env.RESEND_API_KEY?.trim() || undefined,
+    emailFrom: process.env.EMAIL_FROM?.trim() || undefined,
     whatsappProvider,
     whatsappApiToken: process.env.WHATSAPP_API_TOKEN?.trim() || undefined,
     whatsappPhoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || undefined,

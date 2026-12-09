@@ -17,6 +17,10 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Changed
 
+- The EMAIL channel of the notification outbox now sends through Resend when
+  `EMAIL_PROVIDER=resend` (with `RESEND_API_KEY` and `EMAIL_FROM`). The default `mock`
+  provider only logs, as before.
+
 - The notification outbox delivers each channel in its own lane with bounded
   concurrency and an 8 second send timeout, so a hanging provider no longer stalls
   the queue.

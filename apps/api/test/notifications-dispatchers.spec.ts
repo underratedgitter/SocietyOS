@@ -1,6 +1,7 @@
 import { passQrUrl } from '../src/notifications/notifications.service';
 import { Logger } from '@nestjs/common';
 import { SmsDispatcherService } from '../src/notifications/sms-dispatcher.service';
+import { EmailDispatcherService } from '../src/notifications/email-dispatcher.service';
 import { MOCK_STORE_LIMIT, maskToken } from '../src/notifications/redaction';
 import { WhatsappDispatcherService } from '../src/notifications/whatsapp-dispatcher.service';
 import { PushDispatcherService } from '../src/notifications/push-dispatcher.service';
@@ -286,7 +287,7 @@ describe('Notifications Subsystem Suite (SMS, WhatsApp, Push & Outbox Dispatcher
       sms = new SmsDispatcherService();
       whatsapp = new WhatsappDispatcherService();
       push = new PushDispatcherService(mockPrisma);
-      notifications = new NotificationsService(mockPrisma, sms, whatsapp, push);
+      notifications = new NotificationsService(mockPrisma, sms, whatsapp, push, new EmailDispatcherService());
     });
 
     test.each(['created', 'approved'] as const)(
@@ -513,7 +514,7 @@ describe('Notifications Subsystem Suite (SMS, WhatsApp, Push & Outbox Dispatcher
       };
       sms = new SmsDispatcherService();
       push = new PushDispatcherService(mockPrisma);
-      notifications = new NotificationsService(mockPrisma, sms, new WhatsappDispatcherService(), push);
+      notifications = new NotificationsService(mockPrisma, sms, new WhatsappDispatcherService(), push, new EmailDispatcherService());
       jest.spyOn(push, 'sendToUser').mockResolvedValue({ sentCount: 1, failedCount: 0 } as never);
     });
 

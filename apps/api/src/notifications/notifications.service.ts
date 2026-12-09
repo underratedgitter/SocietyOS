@@ -5,6 +5,7 @@ import { PrismaService } from '../common/prisma.service';
 import { runWithRlsBypass } from '../common/rls-context';
 import { getEnv } from '../config';
 import { SmsDispatcherService } from './sms-dispatcher.service';
+import { EmailDispatcherService } from './email-dispatcher.service';
 import { WhatsappDispatcherService } from './whatsapp-dispatcher.service';
 import { PushDispatcherService } from './push-dispatcher.service';
 import { NotificationPayload } from './notification-payload';
@@ -48,6 +49,7 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
     private readonly smsDispatcher: SmsDispatcherService,
     private readonly whatsappDispatcher: WhatsappDispatcherService,
     private readonly pushDispatcher: PushDispatcherService,
+    private readonly emailDispatcher: EmailDispatcherService,
   ) {}
 
   onModuleInit(): void {
@@ -474,10 +476,20 @@ export class NotificationsService implements OnModuleInit, OnModuleDestroy {
         break;
       }
       case 'EMAIL': {
-        this.logger.log(`Email notification queued (${template})`);
+        const email = payload.email || (targetUser ? await this.getUserEmail(targetUser) : null);
+        if (!email) throw new Error('NO_RECIPIENT: Email requires a recipient address');
+        await this.emailDispatcher.sendEmail(email, template, payload);
         break;
       }
     }
+  }
+
+  private async getUserEmail(userId: string): Promise<string | null> {
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { email: true },
+    });
+    return user?.email ?? null;
   }
 
   private async getUserPhone(userId: string): Promise<string | null> {
