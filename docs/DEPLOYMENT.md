@@ -158,6 +158,7 @@ directly on the API container.
 | `CORS_ORIGINS` | no | Extra comma-separated origins; `WEB_URL` is always allowed |
 | `NOTIFICATION_WEBHOOK_URL` / `NOTIFICATION_WEBHOOK_SECRET` | no | Outbound notification delivery |
 | `SMS_PROVIDER` / `TWILIO_*` / `MSG91_*` | no | Automated SMS delivery (`twilio`, `msg91`, or `mock`) |
+| `EMAIL_PROVIDER` / `RESEND_API_KEY` / `EMAIL_FROM` | no | Transactional email such as resident password-set invites (`resend`, or `mock` which only logs) |
 | `WHATSAPP_PROVIDER` / `WHATSAPP_*` | no | WhatsApp Business / Twilio WhatsApp delivery |
 | `EXPO_ACCESS_TOKEN` / `WEB_PUSH_*` | no | Mobile Expo Push and Web Push notification delivery |
 | `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` / `RAZORPAY_WEBHOOK_SECRET` | no | Razorpay order creation, signature verification and webhook verification |

@@ -457,10 +457,6 @@ export const api = {
     }
   },
 
-  async getPass(passId: string): Promise<PassView> {
-    return request<PassView>(`/visitor-passes/${passId}`);
-  },
-
   async createPass(
     input: CreatePassInput,
     idempotencyKey?: string,
@@ -484,14 +480,6 @@ export const api = {
       );
     }
     return result;
-  },
-
-  async createSocietyPass(
-    societyId: string,
-    input: CreatePassInput,
-    idempotencyKey?: string,
-  ): Promise<PassWithCredentials> {
-    return this.createPass(input, idempotencyKey, societyId);
   },
 
   async revokePass(passId: string, reason = 'Revoked by resident'): Promise<PassView> {

@@ -159,6 +159,8 @@ model User {
   passwordHash       String
   isPlatformAdmin    Boolean   @default(false)
   mustChangePassword Boolean   @default(false)
+  /// True for CSV-imported accounts whose stored hash is random; cleared when the resident sets a password from an invite.
+  passwordUnset      Boolean   @default(false)
   mfaSecret          String?
   mfaEnrollmentId    String?   @db.Uuid
   mfaLastStep        Int?
@@ -170,6 +172,7 @@ model User {
   memberships    SocietyMembership[]
   flatMemberships ResidentFlatMembership[]
   sessions       Session[]
+  passwordSetTokens PasswordSetToken[]
   notifications  Notification[]
   hostedPasses   VisitorPass[] @relation("VisitorPassHost")
   announcements   Announcement[]
@@ -200,6 +203,20 @@ model Session {
 
   @@index([userId])
   @@index([expiresAt])
+}
+
+/// Single-use invite to set a first password. Global like Session: only the user id and a SHA-256 digest.
+model PasswordSetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String
+  expiresAt DateTime  @db.Timestamptz(6)
+  usedAt    DateTime? @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }
 
 // ---------- Tenancy ----------

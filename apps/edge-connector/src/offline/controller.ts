@@ -185,7 +185,7 @@ export class OfflineController {
     if (held) this.held = true;
     try {
       if (!this.journal) throw new Error('offline journal unavailable');
-      if (this.heldDurably !== held) {
+      if (this.heldDurably !== held || this.held !== held) {
         const timestamp = new Date().toISOString();
         this.journal.recordEmergency(held, this.exits.map(({ id }) => ({
           ...allowed(held ? 'EMERGENCY_OVERRIDE' : 'EMERGENCY_RESET'),

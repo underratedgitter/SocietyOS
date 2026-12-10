@@ -156,6 +156,18 @@ export class SocietiesController {
     );
   }
 
+  @Post('societies/:societyId/residents/:userId/resend-invite')
+  @UseGuards(SocietyScopeGuard)
+  @RequireRoles('SOCIETY_ADMIN')
+  resendResidentInvite(@CurrentUser() user: JwtUser, @Req() req: AuthedRequest) {
+    return this.societies.resendResidentInvite(
+      user!,
+      req.membership!.role,
+      paramStr(req.params.societyId),
+      paramStr(req.params.userId),
+    );
+  }
+
   @Post('societies/:societyId/residents/:userId/reject')
   @UseGuards(SocietyScopeGuard)
   @RequireRoles('SOCIETY_ADMIN')

@@ -538,6 +538,25 @@ describe('PrivacyService & DPDP Data Rights (Unit)', () => {
       });
       expect(biometrics.evictUser).toHaveBeenCalledWith(SOCIETY_A, USER_ID);
     });
+
+    it('writes no audit row when a withdrawal finds no consent or biometric identity', async () => {
+      const tx = buildTx();
+      const { service } = buildService(tx);
+
+      await service.recordBiometricConsent(USER_ID, SOCIETY_A, false);
+      expect(tx.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('still audits the withdrawal of an existing consent', async () => {
+      const tx = buildTx();
+      const { service } = buildService(tx);
+      tx.biometricConsent.findUnique.mockResolvedValue({ societyId: SOCIETY_A, userId: USER_ID, withdrawnAt: null });
+
+      await service.recordBiometricConsent(USER_ID, SOCIETY_A, false);
+      expect(tx.auditLog.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ action: 'BIOMETRIC_CONSENT_WITHDRAWN', societyId: SOCIETY_A }),
+      });
+    });
   });
 });
 

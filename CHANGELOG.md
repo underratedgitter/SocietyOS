@@ -6,7 +6,19 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ## Unreleased
 
+### Added
+
+- Residents created by a CSV import can now sign in. Approving one queues an invite (email, and
+  SMS when they have a phone) with a single-use link that expires after 48 hours.
+  `POST /auth/set-password` redeems it, and administrators can send a fresh link with
+  `POST /societies/:id/residents/:userId/resend-invite`. The link opens the web page
+  `/set-password`.
+
 ### Changed
+
+- The EMAIL channel of the notification outbox now sends through Resend when
+  `EMAIL_PROVIDER=resend` (with `RESEND_API_KEY` and `EMAIL_FROM`). The default `mock`
+  provider only logs, as before.
 
 - The notification outbox delivers each channel in its own lane with bounded
   concurrency and an 8 second send timeout, so a hanging provider no longer stalls
@@ -26,9 +38,24 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Fixed
 
+- The edge connector no longer rejects a valid SQL source whose cursor column ends in
+  `offset`, `limit` or `fetch` (for example `ts_offset`) with a misleading ORDER BY error.
+- The edge connector now honours an emergency reset when the hold was applied but its first
+  journal write failed; before, the reset returned success and the exits stayed held open.
+- Withdrawing biometric consent for a society where the user has no consent or biometric
+  identity no longer writes an audit row into that society.
+- Patched the `ws`, `node-forge`, `terser` and `minimatch` dependency advisories reported by
+  `pnpm audit` (`ws` on the API's MQTT client path; the others are mobile and test tooling).
 - Guards and residents no longer see the reporter's email on maintenance tickets.
 - Removing a resident from their last flat, or the stale-biometrics sweep, now evicts
   the gate's cached templates so deleted templates stop matching immediately.
+- PIN verification now limits wrong guesses per gate device or guard (20 per 15 minutes); the
+  old limit only counted repeats of the same value, so walking through PINs was unrestricted.
+- Registering a relative, issuing a relative quick pass and removing a relative now write audit rows.
+- A resident can no longer add an existing account that is not a member of the society to their flat;
+  they get 409 `ACCOUNT_NOT_IN_SOCIETY` and an administrator must add it.
+- The guard console no longer animates the barrier open for a denied credential, and the
+  emergency hold and release now go to every gate of the society, not only the first.
 
 ### Added
 
