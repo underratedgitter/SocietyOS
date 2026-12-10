@@ -6,8 +6,6 @@ import { PrismaService } from '../common/prisma.service';
 import { RegisterPushTokenDto, UnregisterPushTokenDto } from './push-token.dto';
 import { validateWebPushEndpoint } from './web-push-endpoint';
 
-export { validateWebPushEndpoint };
-
 @ApiTags('notifications')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard)

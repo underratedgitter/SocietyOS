@@ -14,7 +14,7 @@ const admin = caller('55555555-5555-4555-8555-555555555555');
 
 const dto = { name: 'Ravi Rao', email: 'ravi@example.com', relationship: 'FAMILY' as const };
 
-function setup(callerRole: 'RESIDENT' | 'SOCIETY_ADMIN', memberStatus: string) {
+function setup(callerRole: 'RESIDENT' | 'SOCIETY_ADMIN', memberStatus: string, temporaryPassword: string | null = null) {
   const prisma: any = {
     flat: {
       findUnique: jest.fn().mockResolvedValue({
@@ -27,6 +27,7 @@ function setup(callerRole: 'RESIDENT' | 'SOCIETY_ADMIN', memberStatus: string) {
       findUnique: jest.fn(async ({ where }: any) => {
         const userId = where.societyId_userId.userId;
         if (userId === MEMBER) {
+          if (memberStatus === 'NONE') return null;
           return { id: 'member-membership', societyId: SOCIETY, userId: MEMBER, role: 'RESIDENT', status: memberStatus };
         }
         return { id: 'caller-membership', societyId: SOCIETY, userId, role: callerRole, status: 'ACTIVE' };
@@ -46,7 +47,7 @@ function setup(callerRole: 'RESIDENT' | 'SOCIETY_ADMIN', memberStatus: string) {
   const auth: any = {
     findOrCreateUserWithTemporaryPassword: jest.fn().mockResolvedValue({
       user: { id: MEMBER, name: 'Ravi Rao', email: 'ravi@example.com', isPlatformAdmin: false },
-      temporaryPassword: null,
+      temporaryPassword,
     }),
   };
   const service = new SocietiesService(prisma as any, new AuthzService(prisma as any), auth, {} as any);
@@ -90,5 +91,37 @@ describe('addFlatMember on an inactive society membership', () => {
     expect(prisma.residentFlatMembership.create).toHaveBeenCalledWith({
       data: { flatId: FLAT, userId: MEMBER, relationship: 'FAMILY' },
     });
+  });
+
+  it('refuses a resident attaching an existing account that is not a member of the society', async () => {
+    const { prisma, service } = setup('RESIDENT', 'NONE');
+
+    await expect(service.addFlatMember(resident, FLAT, dto)).rejects.toMatchObject({
+      code: 'ACCOUNT_NOT_IN_SOCIETY',
+      status: 409,
+    });
+    expect(prisma.societyMembership.create).not.toHaveBeenCalled();
+    expect(prisma.residentFlatMembership.create).not.toHaveBeenCalled();
+    expect(prisma.auditLog.create).not.toHaveBeenCalled();
+  });
+
+  it('lets a resident invite a family member whose account is created by the invitation', async () => {
+    const { prisma, service } = setup('RESIDENT', 'NONE', 'temp-pass-123');
+
+    await service.addFlatMember(resident, FLAT, dto);
+
+    expect(prisma.societyMembership.create).toHaveBeenCalledWith({
+      data: { societyId: SOCIETY, userId: MEMBER, role: 'RESIDENT', status: 'ACTIVE' },
+    });
+    expect(prisma.residentFlatMembership.create).toHaveBeenCalled();
+  });
+
+  it('lets an administrator attach an existing account from another society', async () => {
+    const { prisma, service } = setup('SOCIETY_ADMIN', 'NONE');
+
+    await service.addFlatMember(admin, FLAT, dto);
+
+    expect(prisma.societyMembership.create).toHaveBeenCalled();
+    expect(prisma.residentFlatMembership.create).toHaveBeenCalled();
   });
 });

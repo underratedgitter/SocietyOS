@@ -21,13 +21,16 @@ export async function requireBiometricConsent(tx: Prisma.TransactionClient, soci
   return consent;
 }
 
-/** Caller holds the society lock. Keep a terminal ID reservation without a user link. */
-export async function removeBiometrics(tx: Prisma.TransactionClient, societyId: string, userId: string, now: Date) {
+/**
+ * Caller holds the society lock. Keep a terminal ID reservation without a user link.
+ * Returns whether the user had a device identity to remove.
+ */
+export async function removeBiometrics(tx: Prisma.TransactionClient, societyId: string, userId: string, now: Date): Promise<boolean> {
   const where = { societyId, userId };
   const identity = await tx.biometricIdentity.findUnique({ where: { societyId_userId: where } });
   await tx.biometricTemplate.deleteMany({ where });
   await tx.biometricConsent.updateMany({ where: { ...where, withdrawnAt: null }, data: { withdrawnAt: now } });
-  if (!identity) return;
+  if (!identity) return false;
 
   const { deviceUserId } = identity;
   await tx.retiredBiometricIdentity.createMany({ data: [{ societyId, deviceUserId }], skipDuplicates: true });
@@ -44,4 +47,5 @@ export async function removeBiometrics(tx: Prisma.TransactionClient, societyId: 
     });
   }
   await tx.biometricIdentity.delete({ where: { id: identity.id } });
+  return true;
 }
