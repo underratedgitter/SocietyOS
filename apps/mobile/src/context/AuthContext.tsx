@@ -35,6 +35,7 @@ interface AuthContextType {
   demoLogin: (email: string, password: string) => Promise<Session>;
   register: (payload: RegisterUserRequest) => Promise<Session>;
   logout: () => Promise<void>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   refreshProfile: () => Promise<void>;
 }
 
@@ -190,6 +191,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   };
 
+  const changePassword = async (currentPassword: string, newPassword: string): Promise<void> => {
+    const res = await api.changePassword(currentPassword, newPassword);
+    if (session) {
+      const next = { ...session, user: { ...session.user, mustChangePassword: res.user.mustChangePassword } };
+      setSession(next);
+      void mobileStorage.saveCachedSession(next);
+    }
+    await refreshProfile();
+  };
+
   const logout = async () => {
     try {
       await api.logout();
@@ -219,6 +230,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         demoLogin,
         register,
         logout,
+        changePassword,
         refreshProfile,
       }}
     >

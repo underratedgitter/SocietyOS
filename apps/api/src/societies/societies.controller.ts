@@ -11,6 +11,7 @@ import { SocietiesService } from './societies.service';
 import {
   AddFlatMemberDto,
   ApproveResidentDto,
+  BulkApproveResidentsDto,
   CreateBuildingDto,
   CreateFlatDto,
   CreateGuardDto,
@@ -119,6 +120,22 @@ export class SocietiesController {
       user!.sub,
       paramStr(req.params.societyId),
       page,
+    );
+  }
+
+  @Post('societies/:societyId/residents/approve')
+  @UseGuards(SocietyScopeGuard)
+  @RequireRoles('SOCIETY_ADMIN')
+  bulkApproveResidents(
+    @CurrentUser() user: JwtUser,
+    @Req() req: AuthedRequest,
+    @Body() dto: BulkApproveResidentsDto,
+  ) {
+    return this.societies.bulkApproveResidents(
+      user!,
+      req.membership!.role,
+      paramStr(req.params.societyId),
+      dto,
     );
   }
 

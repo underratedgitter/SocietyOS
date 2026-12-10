@@ -96,9 +96,14 @@ export class ApiError extends Error {
   }
 }
 
-/** True only when the server definitively rejected the credentials; outages and 5xx keep the session. */
+/**
+ * True only when the server definitively rejected the credentials; outages and 5xx keep the session.
+ * PASSWORD_CHANGE_REQUIRED is a 403 for a valid session that must set a new password first.
+ */
 export function isSessionRejected(err: unknown): boolean {
-  return err instanceof ApiError && (err.status === 401 || err.status === 403);
+  if (!(err instanceof ApiError)) return false;
+  if (err.code === 'PASSWORD_CHANGE_REQUIRED') return false;
+  return err.status === 401 || err.status === 403;
 }
 
 let sessionExpiredHandler: (() => void) | null = null;
