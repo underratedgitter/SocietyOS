@@ -1,68 +1,37 @@
 #!/usr/bin/env sh
 set -eu
 
-# Usage:
-#   sh infrastructure/scripts/backup-postgres.sh
-#   BACKUP_DIR=/secure/backups RETENTION_DAYS=30 sh infrastructure/scripts/backup-postgres.sh
-#
-# The dump is written to the host filesystem; encrypt or upload it with your
-# normal backup tooling. Test restores regularly.
+usage() {
+  echo "Usage: $0 [--base | --fetch logical/<object>.dump.gpg]" >&2
+  exit 2
+}
 
-ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
-cd "$ROOT"
-
-BACKUP_DIR="${BACKUP_DIR:-$ROOT/backups}"
-RETENTION_DAYS="${RETENTION_DAYS:-14}"
-COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
-STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-
-case "$RETENTION_DAYS" in
-  ''|*[!0-9]*)
-    echo "RETENTION_DAYS must be a non-negative integer, got '$RETENTION_DAYS'" >&2
-    exit 1
+job=logical
+value=${RETENTION_DAYS:-30}
+case "$#:${1:-}" in
+  0:) ;;
+  1:--base) job=base; value=${PITR_RETAIN_FULL:-31} ;;
+  2:--fetch)
+    job=fetch
+    value=$2
+    if ! printf '%s\n' "$value" | grep -Eq '^logical/societyos-[0-9]{8}T[0-9]{6}Z-[[:alnum:]]+\.dump\.gpg$'; then
+      usage
+    fi
     ;;
+  *) usage ;;
 esac
-
-if [ "${DRY_RUN:-}" = "true" ] || [ "${DRY_RUN:-}" = "1" ]; then
-  echo "[DRY-RUN] Target backup directory: $BACKUP_DIR"
-  echo "[DRY-RUN] Target compose file: $COMPOSE_FILE"
-  echo "[DRY-RUN] Target database: ${POSTGRES_DB:-<container POSTGRES_DB>} as user ${POSTGRES_USER:-<container POSTGRES_USER>}"
-  echo "[DRY-RUN] Output file: $BACKUP_DIR/${POSTGRES_DB:-<container POSTGRES_DB>}-$STAMP.dump"
-  echo "[DRY-RUN] Retention cleanup: older than $RETENTION_DAYS days"
-  exit 0
+if [ "$job" != fetch ] && ! printf '%s\n' "$value" | grep -Eq '^[1-9][0-9]{0,3}$'; then
+  echo 'Retention must be a positive integer (1–9999)' >&2
+  exit 2
+fi
+if [ "$job" = base ] && [ "$value" -lt 2 ]; then
+  echo 'PITR_RETAIN_FULL must keep at least two full backups' >&2
+  exit 2
 fi
 
-# Resolve unset targets from the running service, which owns these settings.
-POSTGRES_USER="${POSTGRES_USER:-$(docker compose -f "$COMPOSE_FILE" exec -T postgres printenv POSTGRES_USER)}"
-POSTGRES_DB="${POSTGRES_DB:-$(docker compose -f "$COMPOSE_FILE" exec -T postgres printenv POSTGRES_DB)}"
-: "${POSTGRES_USER:?Missing PostgreSQL user}" "${POSTGRES_DB:?Missing PostgreSQL database}"
-
-OUTPUT="$BACKUP_DIR/$POSTGRES_DB-$STAMP.dump"
-
-# Dumps hold every resident's data: never let them be group/world readable,
-# not even between creation and a later chmod.
-umask 077
-mkdir -p "$BACKUP_DIR"
-chmod 700 "$BACKUP_DIR"
-
-# Write to a temp name and publish only a verified dump. A failed pg_dump
-# would otherwise leave a truncated file that looks like a valid backup, and
-# retention below could prune the last good one in its favour.
-PARTIAL="$OUTPUT.partial"
-trap 'rm -f "$PARTIAL"' EXIT
-trap 'exit 1' HUP INT TERM
-
-docker compose -f "$COMPOSE_FILE" exec -T postgres \
-  pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" --format=custom --no-owner > "$PARTIAL"
-if [ ! -s "$PARTIAL" ]; then
-  echo "pg_dump produced an empty file; keeping existing backups" >&2
-  exit 1
-fi
-docker compose -f "$COMPOSE_FILE" exec -T postgres pg_restore --list < "$PARTIAL" > /dev/null
-mv "$PARTIAL" "$OUTPUT"
-chmod 600 "$OUTPUT"
-
-find "$BACKUP_DIR" -maxdepth 1 \( -name "$POSTGRES_DB-*.dump" -o -name 'societyos-*.dump' \) -type f -mtime "+$RETENTION_DAYS" -delete
-
-echo "Backup written: $OUTPUT"
-echo "Archive verified with pg_restore --list. Copy it off this host."
+cd "$(dirname "$0")/../.."
+export COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
+case "${DRY_RUN:-}" in
+  1|true) printf '[DRY-RUN] %s backup (%s), Compose files: %s\n' "$job" "$value" "$COMPOSE_FILE"; exit 0 ;;
+esac
+exec docker compose --env-file /dev/null exec -T --user postgres postgres backup-postgres-job "$job" "$value"

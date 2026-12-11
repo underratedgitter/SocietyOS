@@ -72,18 +72,13 @@ placeholder secrets or an `http://` `WEB_URL`.
 
 2. If the volume is full, free space and restart. Do not delete
    `postgres_data`.
-3. If the database is corrupted, restore the most recent verified dump:
-
-   ```bash
-   CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh backups/societyos-<stamp>.dump
-   ```
-
+3. If the database is corrupted, choose a timestamp before the incident and
+   follow the [PITR procedure](#recover-to-a-timestamp). Use the last verified
+   logical backup when a continuous WAL chain is unavailable.
 4. After recovery, run `curl -fsS http://localhost/api/v1/readyz`, sign in, and
-   check the access log shows new events. Audit gaps are expected between the
-   last backup and the incident; note the window in the ticket.
-
-Data loss boundary: passes, access events, audit logs and sessions created after
-the dump are lost. Redis contents are expendable.
+   check that new access events appear. Record the recovery point and the
+   resulting window of lost data in the incident ticket. Redis contents are
+   expendable.
 
 ### Record entries after an outage
 
@@ -358,31 +353,140 @@ including the code or key.
 
 ## Restore and disaster recovery
 
-1. Provision the host and check out the same revision.
-2. Restore `api_config`, `postgres_password` and `mqtt_health_options` to
-   `infrastructure/docker/secrets/`. Restore `infrastructure/docker/redis/password`
-   and Mosquitto's `passwd` and `acl` from the same backup. Apply the
-   [deployment permissions](DEPLOYMENT.md#1-configure-secrets) and restore any
-   custom `POSTGRES_USER` and `POSTGRES_DB` settings for Compose. If the backup
-   predates Docker secrets, follow the [configuration migration steps](DEPLOYMENT.md#migrate-an-existing-envproduction-deployment).
-3. Start PostgreSQL and wait until it is healthy. Set `DUMP` to the verified
-   archive. The restore script restarts the application services and their
-   dependencies after the database transaction commits. Start the proxy last.
+Pilot targets are a five-minute RPO for PITR and a two-hour RTO. PostgreSQL
+switches active WAL segments after 60 seconds so they can be shipped offsite.
+The PITR target depends on a usable base backup, a continuous WAL chain and
+successful uploads. Check `pg_stat_archiver` and the S3 objects during an
+incident. A prolonged archive failure increases the potential data loss and
+`pg_wal` disk usage. Never remove WAL files to free space. Nightly logical
+backups provide a 24-hour RPO when their scheduled uploads succeed.
+
+On a fresh host, recover the application, PostgreSQL, Redis and broker secrets
+and configuration from the secret manager. Preserve any custom `POSTGRES_USER`
+and `POSTGRES_DB` values. Follow the [deployment permissions](DEPLOYMENT.md#1-configure-secrets)
+and [backup configuration](DEPLOYMENT.md#5-backups-and-restore). Use the exact
+production `COMPOSE_FILE` list in deployment order and the same
+`COMPOSE_PROJECT_NAME` if working on the production host.
+
+### Restore a logical backup
+
+1. On an isolated recovery workstation, fetch the `.dump.gpg` object from the
+   bucket with the read-only credential, then decrypt it with the escrowed key.
+   Use a restricted working directory and protect the decrypted dump as
+   production data. If the source host is available, `backup-postgres.sh --fetch
+   "$OBJECT"` also streams the stored ciphertext to stdout, where `OBJECT` is
+   the key printed by the backup job, including the `logical/` path.
 
    ```bash
-   sos up -d --wait postgres
-   CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh "$DUMP"
-   sos up -d --wait
+   umask 077
+   gpg --output recovery.dump --decrypt backup.dump.gpg
+   test -s recovery.dump && pg_restore --list recovery.dump | grep -q ' TABLE '
+   sh infrastructure/scripts/restore-postgres.sh --scratch societyos-drill recovery.dump
+   docker exec -it societyos-drill psql -U restore -d scratch
    ```
 
-   If the database transaction fails, it rolls back and leaves `api` and
-   `web` stopped.
-4. Verify `/healthz`, `/api/v1/readyz`, sign-in, one pass issuance and one
-   guard verification.
-5. Reissue device credentials if `DEVICE_SECRET_ENC_KEY` was lost; stored device
-   command secrets cannot be decrypted without it.
+2. In the scratch database, check representative row counts and recent records.
+   The script creates a fresh, network-isolated container and leaves it available
+   for inspection. This drill skips original grants and ownership. Record the
+   archive key, recovered data time and elapsed restore time. After the drill,
+   remove the scratch container and its anonymous volume with
+   `docker rm -fv societyos-drill`.
+3. For an approved production restore, take a fresh backup if possible and
+   securely transfer the verified decrypted dump to the production host. The
+   decryption key stays with the recovery custodians. Start PostgreSQL,
+   provision the existing application role on a new cluster as described in
+   [RLS](RLS.md#backups-and-restores), and run the explicitly guarded restore.
 
-Recovery targets for the pilot: RPO 24 hours (nightly dump), RTO 2 hours.
+   ```bash
+   CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh --production recovery.dump
+   docker compose --env-file /dev/null up -d --wait
+   ```
+
+   `CONFIRM_RESTORE=yes` only confirms the restore. Without `--production` the
+   script refuses to run, so older runbooks that omit the flag fail instead of
+   restoring. The script checks the archive with `pg_restore --list` and refuses
+   empty, truncated and tableless dumps. It then stops `api` and `web`, and restores archive
+   objects in a single transaction with `--clean --if-exists`. Objects absent
+   from the archive can remain in an existing database. Use a fresh database
+   for disaster recovery or schema rollback that needs an exact schema. If
+   `pg_restore` fails, the transaction rolls back and both application services
+   stay stopped. Verify `/healthz`, `/api/v1/readyz`, sign-in, pass issuance and
+   guard verification before reopening traffic. Reissue device credentials if
+   `DEVICE_SECRET_ENC_KEY` was lost.
+
+### Recover to a timestamp
+
+Run on an isolated recovery host with the same PostgreSQL image, a fresh
+Docker volume, the escrowed OpenPGP private key and read-only S3 credentials.
+The recovery container needs outbound access to the bucket. It listens only on
+its container-local PostgreSQL socket and stops replay at the target for
+read-only verification.
+
+1. List full backups with `wal-g backup-list --detail --json`. On a running
+   source, use `docker compose --env-file /dev/null exec -T --user postgres
+   postgres wal-g backup-list --detail --json`. On a replacement host, build the
+   image below and run `--entrypoint wal-g` with the S3 options and credentials
+   mount shown below. Set `AWS_SHARED_CREDENTIALS_FILE` to
+   `/run/secrets/backup_s3_credentials` for that listing command. Choose a full
+   backup that finished before the UTC recovery target. A target requires WAL
+   covering that timestamp, including a transaction after the target so
+   PostgreSQL can detect where to stop. In a drill, insert a marker on each side
+   of the timestamp and force a WAL switch with `SELECT pg_switch_wal();`.
+2. Fetch and replay into a new volume. Set `S3_PREFIX`, `S3_ENDPOINT`,
+   `S3_REGION` and `S3_PATH_STYLE` to the source settings. Set `RECOVERY_SECRETS`
+   to a restricted temporary directory containing files `s3-credentials` and
+   `private.asc`. If the private key is passphrase-protected, also mount its
+   passphrase file read-only at `/run/secrets/backup_key_passphrase`.
+
+   ```bash
+   docker build -f infrastructure/scripts/backup-postgres.Dockerfile \
+     -t societyos-postgres-recovery infrastructure/scripts
+   docker volume create societyos-pitr-drill-data
+   docker run -d --name societyos-pitr-drill \
+     --tmpfs /run/postgres-backup \
+     -v societyos-pitr-drill-data:/var/lib/postgresql/data \
+     -v "$RECOVERY_SECRETS/s3-credentials:/run/secrets/backup_s3_credentials:ro" \
+     -v "$RECOVERY_SECRETS/private.asc:/run/secrets/backup_private_key:ro" \
+     -e WALG_S3_PREFIX="$S3_PREFIX" -e AWS_ENDPOINT="$S3_ENDPOINT" \
+     -e AWS_REGION="$S3_REGION" -e AWS_S3_FORCE_PATH_STYLE="$S3_PATH_STYLE" \
+     -e AWS_EC2_METADATA_DISABLED=true --entrypoint restore-postgres-pitr \
+     societyos-postgres-recovery "$BASE_BACKUP" "$TARGET_UTC"
+   ```
+
+   `BASE_BACKUP` is the chosen `base_…` name. `TARGET_UTC` is an ISO timestamp
+   such as `2026-11-30T02:00:00Z`. If PostgreSQL reports that recovery ended
+   before reaching the target, verify the chosen base and WAL chain before
+   retrying with a fresh volume.
+3. Check `docker logs societyos-pitr-drill` and query
+   `pg_is_in_recovery()`, `pg_get_wal_replay_pause_state()` and
+   `pg_last_xact_replay_timestamp()` with `docker exec` and `psql` using the
+   source database owner and database name. Wait for `true` and `paused`, then
+   verify the pre-target marker is present and the post-target marker is absent.
+   Record the achieved recovery point and elapsed time. For production cutover,
+   export a custom-format `pg_dump` from the verified paused database and follow
+   the approved logical restore procedure above using a fresh database. Keep the
+   recovery container isolated from application traffic until it is removed.
+
+### After a re-initialization or disaster recovery
+
+WAL segment names restart at `000000010000000000000001` in every new cluster,
+so a new cluster that archives into an old prefix overwrites another cluster's
+WAL and breaks its recovery chain. WAL-G cannot guard against this here: its
+overwrite check decrypts the stored segment, which needs the private key that
+production hosts never hold. Whenever PostgreSQL starts on an empty data volume
+(a replacement host, a wiped volume, a restore into a fresh cluster or a cutover
+from a timestamp recovery):
+
+1. Set a new `BACKUP_S3_URI` prefix, for example `s3://societyos-backups/site-a-2`,
+   before the first start. Keep the old prefix, bucket credentials and key for
+   their recovery window. The entrypoint refuses to initialize a new data
+   directory against a prefix that already holds `wal_005/`, `basebackups_005/`
+   or `logical/` objects, and logs `already in use`.
+2. Start PostgreSQL, then run `backup-postgres.sh --base` and
+   `backup-postgres.sh` straight away so the new prefix has a base backup.
+3. Update the secret manager, cron environment and every Compose command to
+   the new prefix. Point recovery drills at the prefix that matches the
+   timestamp you recover.
 
 ## Routine checks
 
@@ -390,7 +494,8 @@ Daily:
 
 - `sos ps` shows all services healthy.
 - `/api/v1/readyz` returns `200` and no component `down`.
-- Nightly backup exists and `pg_restore --list` reads it.
+- Confirm the scheduled logical and full base backups exist offsite. Check
+  `pg_stat_archiver` for failed or lagging WAL uploads.
 - No unresolved `CRITICAL` security alerts in the admin console.
 
 Weekly:

@@ -319,10 +319,11 @@ migration creates.
 ### Backups and restores
 
 `pg_dump` includes policies, the helper functions and the grants to
-`societyos_app`. When you restore into a new cluster, run the role script before
-`restore-postgres.sh`. Otherwise `pg_restore --exit-on-error` stops at
-`GRANT ... TO societyos_app`. Backups and restores run as the owner, so RLS does
-not filter them.
+`societyos_app`. Run the role script before a
+[production restore](RUNBOOK.md#restore-a-logical-backup) into a fresh cluster
+so `pg_restore` can apply the grants. The default scratch
+restore skips ownership and grants and omits the app role. Backups and
+production restores run as the owner with full access to the rows.
 
 ### Rotate the app role password
 
