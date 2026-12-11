@@ -6,6 +6,7 @@ From the repository root, after provisioning the preview secret files:
 
 ```sh
 export NGINX_HTTP_BIND=127.0.0.1:62080
+export BACKUP_S3_URI=s3://preview-unused/preview  # placeholder; preview never archives
 docker compose --env-file /dev/null -p obs-preview \
   -f docker-compose.prod.yml -f docker-compose.preview.yml \
   -f docker-compose.observability.yml up -d --build --wait

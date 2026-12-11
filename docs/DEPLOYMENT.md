@@ -286,6 +286,8 @@ only, no access to `_prisma_migrations`) and keeps the password out of process
 arguments:
 
 ```bash
+# Configure the backup secrets and build PostgreSQL first (section 5).
+sos build postgres
 sos up -d --wait postgres
 COMPOSE_DISABLE_ENV_FILE=1 APP_DB_PASSWORD_FILE=infrastructure/docker/secrets/postgres_app_password \
   sh infrastructure/scripts/setup-postgres-app-role.sh
@@ -399,32 +401,117 @@ and run `sh infrastructure/nginx/assert-metrics-denied.sh "https://$NGINX_PUBLIC
 Run `sh infrastructure/tests/tls.sh` for an isolated HTTPS check with a
 generated certificate.
 
-## 5. Backups
+## 5. Backups and restore
 
-```bash
-BACKUP_DIR=/var/backups/societyos RETENTION_DAYS=30 \
-  sh infrastructure/scripts/backup-postgres.sh
-```
+### Configure the offsite store
 
-The script writes a custom-format `pg_dump` to a `.partial` file, checks it
-with `pg_restore --list`, then renames it (mode `600`, directory `700`) and
-prunes dumps older than the retention window. A failed or truncated dump
-exits non-zero and never replaces or prunes existing backups. The database
-user and name come from the running PostgreSQL container unless explicitly
-overridden with `POSTGRES_USER` and `POSTGRES_DB` for the script.
-Example cron entry (cron has a minimal `PATH`, so make sure `docker` is on it):
+1. Provision an S3-compatible bucket and a dedicated prefix for each writable
+   PostgreSQL cluster. Give the production backup credential list access within
+   that prefix and object read, write, multipart abort and delete permissions.
+   Use a separate read-only credential on the recovery host. Exclude the WAL-G
+   prefixes (`basebackups_005/` and `wal_005/`) from bucket expiry rules so
+   WAL-G can keep each retained base backup and its required WAL together.
+   For a versioned bucket, set a separate lifecycle for noncurrent versions and
+   incomplete multipart uploads.
+2. On an offline recovery workstation, generate a dedicated RSA OpenPGP key
+   with GnuPG. For example, use `gpg --quick-generate-key "$KEY_UID" rsa3072 encr 0`
+   with a unique operator-chosen `KEY_UID`. Export the public key with
+   `gpg --armor --export "$KEY_UID"` and install it as
+   `infrastructure/docker/secrets/backup_public_key`. Escrow the private key
+   and passphrase with the recovery custodians. Only the public key goes to the
+   production host. Use a fresh S3 prefix and immediately take a full base
+   backup when rotating the key. Keep the old key and prefix for their recovery
+   window.
+3. Install `infrastructure/docker/secrets/backup_s3_credentials` as mode `0600`
+   on the production host. Use the AWS shared credentials file format with a
+   `[default]` profile, `aws_access_key_id` and `aws_secret_access_key`. Export
+   the following settings in the host's deploy environment.
+
+   | Setting | Value |
+   | --- | --- |
+   | `BACKUP_S3_URI` | Required. For example, `s3://societyos-backups/site-a` |
+   | `BACKUP_S3_ENDPOINT` | HTTPS endpoint for S3-compatible providers. Leave unset for AWS S3 |
+   | `BACKUP_S3_REGION` | Bucket region, default `us-east-1` |
+   | `BACKUP_S3_PATH_STYLE` | Set to `true` if required by the provider |
+
+4. Build and recreate PostgreSQL during the deployment window. The image keeps
+   PostgreSQL 17 on Alpine and pins WAL-G v3.0.9 with release checksums. It
+   continues to use the existing `postgres_data` volume. Run the first full
+   base backup as soon as PostgreSQL is healthy.
+
+   ```bash
+   export COMPOSE_FILE=docker-compose.prod.yml
+   # Append every active overlay to COMPOSE_FILE, in deployment order, using ':'.
+   docker compose --env-file /dev/null build postgres
+   docker compose --env-file /dev/null up -d --wait postgres
+   sh infrastructure/scripts/backup-postgres.sh --base
+   sh infrastructure/scripts/backup-postgres.sh
+   ```
+
+   A new, empty PostgreSQL data directory refuses a prefix that already holds
+   backups. Use a new prefix after any re-initialization (see the
+   [runbook](RUNBOOK.md#after-a-re-initialization-or-disaster-recovery)).
+
+   Use the same `COMPOSE_PROJECT_NAME` and ordered Compose files for deploys,
+   backups and production restores. Export any overlay interpolation values
+   in the shell. Run these commands from the repository root. Compose aborts
+   if `BACKUP_S3_URI` is unset. The local preview overlay does not archive and
+   needs no backup key or credentials. MinIO in the [integration test](../infrastructure/tests/backup-restore.sh)
+   supplies disposable fixtures for a local rehearsal.
+
+### Schedule and verify backups
+
+The logical job streams a custom-format `pg_dump` into GnuPG and uploads only
+ciphertext to `logical/` under the configured prefix. It prints the object key
+and prunes matching objects older than `RETENTION_DAYS` (default 30) after a
+successful upload. WAL-G encrypts base backups and WAL with the same public key.
+The base job keeps `PITR_RETAIN_FULL` full backups (default 31, minimum 2) and
+prunes WAL through WAL-G. Give the PostgreSQL container enough temporary disk
+space for one encrypted dump. Install both entries in the deploy account's
+crontab, with Docker on cron's `PATH` and writable log files. Set the same
+Compose project, ordered files and overlay interpolation variables used for
+deployment. The scripts run Compose with `--env-file /dev/null`, so cron must
+set `BACKUP_S3_URI`, which `docker-compose.prod.yml` requires, and any
+`BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION` and `BACKUP_S3_PATH_STYLE` values
+used at deployment. Cron does not read your shell profile or the deploy
+environment. The example schedules one of each per day in the host's timezone.
 
 ```cron
-15 2 * * * cd /opt/societyos && BACKUP_DIR=/var/backups/societyos RETENTION_DAYS=30 /bin/sh infrastructure/scripts/backup-postgres.sh >> /var/log/societyos-backup.log 2>&1
+COMPOSE_FILE=docker-compose.prod.yml
+BACKUP_S3_URI=s3://societyos-backups/site-a
+# Only for S3-compatible providers or when the defaults do not fit:
+BACKUP_S3_ENDPOINT=https://s3.example.com
+BACKUP_S3_REGION=us-east-1
+BACKUP_S3_PATH_STYLE=true
+15 2 * * * cd /opt/societyos && /bin/sh infrastructure/scripts/backup-postgres.sh >> /var/log/societyos-logical-backup.log 2>&1
+45 2 * * * cd /opt/societyos && /bin/sh infrastructure/scripts/backup-postgres.sh --base >> /var/log/societyos-base-backup.log 2>&1
 ```
- Schedule it from cron or a systemd timer and
-copy dumps to encrypted off-host storage. Retain the configuration and
-cryptographic keys in the secret manager alongside the database recovery plan.
-Redis and Mosquitto data volumes are disposable.
 
-Use the [restore procedure](RUNBOOK.md#restore-and-disaster-recovery) to
-restore a dump with the full production Compose configuration. Rehearse a
-restore before go-live and after schema changes.
+#### Legacy plaintext dumps
+
+Earlier releases of `backup-postgres.sh` wrote unencrypted `*.dump` files to
+`$BACKUP_DIR` (default `./backups`) and pruned them there. The current jobs
+never read, upload or prune that directory, so the old files stay on the host
+as plaintext production data until you remove them. At cutover, on the host
+that ran the old script:
+
+1. Keep a legacy dump only if you still need it. Encrypt it to the backup
+   public key and upload it with the rest of your retained backups, for example
+   `gpg --batch --trust-model always --recipient "$KEY_UID" --output old.dump.gpg
+   --encrypt old.dump`, then confirm that `gpg --list-packets old.dump.gpg`
+   shows a public-key encrypted packet.
+2. Delete the plaintext files, for example
+   `find "$BACKUP_DIR" -name '*.dump' -type f -exec shred -u {} +`, and remove
+   the old cron entry that ran the previous script. `shred` cannot reach
+   copies on SSDs, copy-on-write filesystems or snapshots, so also expire host
+   and volume snapshots that captured the directory.
+3. Remove `BACKUP_DIR` from the deploy environment and confirm the directory is
+   empty.
+
+Take a logical backup before migrations. Run the [recovery drill](RUNBOOK.md#restore-and-disaster-recovery)
+with the escrowed key before go-live and after backup or schema changes.
+Keep configuration, application encryption keys and broker credentials in the
+secret manager. Redis and Mosquitto data volumes are disposable.
 
 ## 6. Upgrades and rollback
 
@@ -438,8 +525,9 @@ pre-upgrade dump before starting the previous images.
 
 To stop enforcing row-level security without a schema change, point
 `DATABASE_URL` back at the owner and recreate the API. See
-[RLS rollback](RLS.md#roll-back). On a new cluster, run
-`setup-postgres-app-role.sh` before restoring the dump.
+[RLS rollback](RLS.md#roll-back). For a production restore into a new cluster,
+run `setup-postgres-app-role.sh` to create the app role before
+following the [logical restore procedure](RUNBOOK.md#restore-a-logical-backup).
 
 Some migrations create indexes with `CREATE INDEX CONCURRENTLY` so that busy tables
 (`DeviceHealthLog`, `AuditLog`, `Notification`) are not write-locked. Each such migration holds
@@ -484,11 +572,12 @@ To exercise the real images locally over HTTP, create the database, API and
 MQTT secrets with throwaway credentials, then run the preview overlay.
 
 ```bash
+export BACKUP_S3_URI=s3://preview-unused/preview
 docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml \
   up -d --build
 docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml \
   exec -T api node_modules/.bin/tsx prisma/seed.ts
 ```
 
-The preview overlay sets `NODE_ENV=development`, lowers the HTTPS-only check and
+Preview PostgreSQL runs stock PostgreSQL without WAL archiving, so it needs no backup key or S3 credentials, but Compose still requires `BACKUP_S3_URI` to be set to any placeholder. The overlay also sets `NODE_ENV=development`, lowers the HTTPS-only check and
 mounts `apps/api/prisma/seed.ts` and `apps/api/src` for the preview seed. Never expose it publicly.

@@ -1,5 +1,9 @@
 # Local container smoke-test overlay. Do not use this for a public deployment.
-#   docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml up -d --build
+#   BACKUP_S3_URI=s3://preview-unused/preview \
+#     docker compose -f docker-compose.prod.yml -f docker-compose.preview.yml up -d --build
+# Compose interpolates the production file before merging this overlay, so it
+# needs BACKUP_S3_URI set to any placeholder. Preview PostgreSQL never archives
+# and needs no backup key or S3 credentials.
 services:
   nginx:
     ports: !override
@@ -8,6 +12,21 @@ services:
     volumes:
       - ./infrastructure/nginx/preview.conf.template:/etc/nginx/templates/site.conf.template:ro
 
+  postgres:
+    image: postgres:17.11-alpine3.24
+    build: !reset null
+    entrypoint: !reset null
+    command: !override [postgres]
+    environment:
+      WALG_S3_PREFIX: !reset null
+      WALG_PGP_KEY_PATH: !reset null
+      AWS_ENDPOINT: !reset null
+      AWS_REGION: !reset null
+      AWS_S3_FORCE_PATH_STYLE: !reset null
+      AWS_SHARED_CREDENTIALS_FILE: !reset null
+      AWS_EC2_METADATA_DISABLED: !reset null
+    secrets: !override [postgres_password]
+    tmpfs: !reset null
   api:
     environment:
       NODE_ENV: development

@@ -10,13 +10,36 @@ x-logging: &default-logging
 
 services:
   postgres:
-    image: postgres:17.11-alpine3.24
+    build:
+      context: ./infrastructure/scripts
+      dockerfile: backup-postgres.Dockerfile
+    entrypoint: [backup-postgres-entrypoint]
+    command:
+      - postgres
+      - -c
+      - wal_level=replica
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_timeout=60s
+      - -c
+      - archive_command=wal-g wal-push '%p'
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-societyos}
       POSTGRES_DB: ${POSTGRES_DB:-societyos}
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
-    secrets: [postgres_password]
+      # Required: Compose aborts instead of recreating a PostgreSQL container that
+      # would crash-loop in its entrypoint.
+      WALG_S3_PREFIX: ${BACKUP_S3_URI:?set BACKUP_S3_URI to s3://<bucket>/<cluster-prefix>}
+      AWS_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      AWS_REGION: ${BACKUP_S3_REGION:-us-east-1}
+      AWS_S3_FORCE_PATH_STYLE: ${BACKUP_S3_PATH_STYLE:-false}
+      AWS_SHARED_CREDENTIALS_FILE: /run/postgres-backup/credentials
+      AWS_EC2_METADATA_DISABLED: "true"
+      WALG_PGP_KEY_PATH: /run/postgres-backup/public.asc
+    secrets: [postgres_password, backup_s3_credentials, backup_public_key]
+    tmpfs: [/run/postgres-backup]
     # Docker's 64 MB /dev/shm default breaks parallel queries and large sorts.
     shm_size: 256mb
     security_opt: ["no-new-privileges:true"]
@@ -29,11 +52,22 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
       interval: 5s
       timeout: 3s
       retries: 20
     networks: [private]
+
+  backup-restore:
+    image: postgres:17.11-alpine3.24
+    profiles: [recovery]
+    network_mode: none
+    environment:
+      POSTGRES_USER: restore
+      POSTGRES_DB: scratch
+      POSTGRES_HOST_AUTH_METHOD: trust
+    security_opt: ["no-new-privileges:true"]
+    logging: *default-logging
 
   redis:
     image: redis:7.4.12-alpine3.21
@@ -202,6 +236,10 @@ secrets:
     file: ./infrastructure/docker/secrets/api_config
   postgres_password:
     file: ./infrastructure/docker/secrets/postgres_password
+  backup_s3_credentials:
+    file: ./infrastructure/docker/secrets/backup_s3_credentials
+  backup_public_key:
+    file: ./infrastructure/docker/secrets/backup_public_key
   mqtt_health_options:
     file: ./infrastructure/docker/secrets/mqtt_health_options
   mqtt_tls_cert:
