@@ -119,6 +119,7 @@ export interface VerifyResponse {
   accessEventId: string;
   commandId?: string;
   expiresAt?: string;
+  gateOpenExpiresAt?: string;
 }
 
 export interface Building {
@@ -166,6 +167,9 @@ export interface AccessEvent {
   credentialType: 'PIN' | 'QR' | null;
   source: string;
   requestedAt: string;
+  backfilledAt?: string | null;
+  backfilledByUserId?: string | null;
+  meta?: { logReference?: string } | null;
   accessPoint?: { id: string; name: string } | null;
   pass?: {
     id: string;

@@ -158,9 +158,6 @@ export class RegistrationService {
         },
       });
 
-      // Require society administrator approval before linking flat ownership or granting pass-generation rights
-      // Unauthenticated resident self-registration cannot take over flat ownership directly
-
       const tokens = await this.auth.issueSessionTokens(user, userAgent, tx);
       return { user, tokens };
     }).catch(rethrowDuplicateUser);

@@ -81,6 +81,7 @@ import {
   type CredentialInfo,
 } from '@/components/admin/forms';
 import { SocietySettings } from '@/components/admin/settings';
+import { ResidentApprovals } from '@/components/admin/resident-approvals';
 import { BiometricIdentities } from '@/components/admin/biometric-ids';
 import { OnboardingImport } from '@/components/admin/onboarding-import';
 
@@ -548,8 +549,14 @@ function AdminWorkspace() {
           <OnboardingImport key={societyId} societyId={societyId} onImported={reload} />
         ) : tab === 'residents' ? (
           <>
+            {societyId ? (
+              <ResidentApprovals key={societyId} societyId={societyId} residents={data.residents.filter((resident) => resident.status === 'PENDING_APPROVAL')} onReviewed={(message) => {
+                notify(message);
+                reload();
+              }} />
+            ) : null}
             <ResidentsTab
-              residents={data.residents}
+              residents={data.residents.filter((resident) => resident.status !== 'PENDING_APPROVAL')}
               busyKey={busyKey}
               onRemove={removeMember}
               onApprove={approveRegistration}

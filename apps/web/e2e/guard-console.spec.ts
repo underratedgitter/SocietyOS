@@ -67,17 +67,23 @@ test('guard console keeps the barrier closed when a credential is denied', async
   expect(await badge.textContent()).toBe('CLOSED');
 });
 
-test('guard console opens the barrier animation when a credential is authorized', async ({ page }) => {
+test('guard console keeps the barrier closed after an authorized credential until the guard opens the gate', async ({ page }) => {
   await mockGuardConsole(page);
   await page.route('**/api/v1/access/manual-verify', (route) =>
-    route.fulfill(json({ decision: 'AUTHORIZED', reasonCode: 'VALID_VISITOR_PASS', accessEventId: 'evt-2' })),
+    route.fulfill(json({ decision: 'AUTHORIZED', reasonCode: 'VALID_VISITOR_PASS', accessEventId: 'evt-2', gateOpenExpiresAt: new Date(Date.now() + 60_000).toISOString() })),
   );
+  await page.route('**/api/v1/access/open-gate', (route) => route.fulfill(json({ commandId: 'command-2', status: 'ISSUED' })));
 
   await page.goto('/guard');
   await page.fill('#verify-credential', '123456');
   await page.getByRole('button', { name: 'Verify at gate' }).click();
   await expect(page.getByText('Entry allowed')).toBeVisible();
-  await expect(page.locator('.gate-viz-status-badge')).toHaveText(/^OPEN/);
+  // Verification alone does not open the gate; the guard presses Open gate.
+  await expect(page.locator('.gate-viz-status-badge')).toHaveText('CLOSED');
+  await page.getByRole('button', { name: 'Open gate', exact: true }).click();
+  await expect(page.getByText(/Command sent to/)).toBeVisible();
+  // The barrier shows OPEN only for a confirmed gate state, never because a command was sent.
+  await expect(page.locator('.gate-viz-status-badge')).toHaveText('CLOSED');
 });
 
 test('guard console emergency hold and release reach every gate', async ({ page }) => {

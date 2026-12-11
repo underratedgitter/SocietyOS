@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { AppException } from '../src/common/app.exception';
 import { DeviceApiController } from '../src/devices/device-api.controller';
+import { MqttService } from '../src/devices/mqtt.service';
 import { AuthedRequest } from '../src/auth/jwt-auth.guard';
 
 describe('Device Edge Synchronization & Bounded Offline Policy Suite (Stage 5)', () => {
@@ -33,7 +34,11 @@ describe('Device Edge Synchronization & Bounded Offline Policy Suite (Stage 5)',
       accessPoint: {
         findMany: jest.fn(),
       },
-      securityAlert: { create: jest.fn().mockResolvedValue({}) },
+      securityAlert: {
+        create: jest.fn().mockResolvedValue({}),
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
       accessEvent: {
         create: jest.fn().mockImplementation(({ data }) => Promise.resolve({ id: 'evt-1', ...data })),
       },
@@ -57,7 +62,7 @@ describe('Device Edge Synchronization & Bounded Offline Policy Suite (Stage 5)',
       }),
     };
 
-    controller = new DeviceApiController(mockPrisma as any);
+    controller = new DeviceApiController(mockPrisma, { connected: true } as MqttService);
   });
 
   const mockDeviceReq = {

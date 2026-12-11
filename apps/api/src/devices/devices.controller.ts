@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
@@ -183,12 +184,15 @@ export class DevicesController {
   @UseGuards(SocietyScopeGuard)
   @RequireRoles('SOCIETY_ADMIN', 'GUARD')
   verifyBiometric(
+    @CurrentUser() user: JwtUser,
     @Req() req: AuthedRequest,
     @Body() dto: BiometricVerifyRequestDto,
   ) {
+    // A console verification records the decision only; a guard opens the gate explicitly.
     return this.biometrics.verifyResidentBiometric(
       paramStr(req.params.societyId),
       dto,
+      { actorUserId: user.sub, actorRole: req.membership!.role, requestId: randomUUID() },
     );
   }
 

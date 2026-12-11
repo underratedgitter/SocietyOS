@@ -205,6 +205,15 @@ model Session {
   @@index([expiresAt])
 }
 
+model PlatformAdminInvite {
+  id           String    @id @default(uuid()) @db.Uuid
+  email        String    @unique
+  name         String
+  tokenHash    String    @unique
+  expiresAt    DateTime  @db.Timestamptz(6)
+  consumedAt   DateTime? @db.Timestamptz(6)
+}
+
 /// Single-use invite to set a first password. Global like Session: only the user id and a SHA-256 digest.
 model PasswordSetToken {
   id        String    @id @default(uuid()) @db.Uuid
@@ -590,6 +599,8 @@ model AccessEvent {
   requestId     String?
   meta          Json?
   requestedAt   DateTime       @default(now()) @db.Timestamptz(6)
+  backfilledAt  DateTime?      @db.Timestamptz(6)
+  backfilledByUserId String?   @db.Uuid
 
   society     Society      @relation(fields: [societyId], references: [id])
   accessPoint AccessPoint? @relation(fields: [accessPointId], references: [id])

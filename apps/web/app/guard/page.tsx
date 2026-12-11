@@ -47,8 +47,10 @@ import {
   Toast,
   errorMessage,
 } from '@/components/ui';
+import { GateOpenAction } from '@/components/gate-open-action';
 import { GateVisualizer, type VisualGateState } from '@/components/gate-visualizer';
 import { playAuthorizedChime, playDeniedBuzzer, playEmergencyPulse } from '@/lib/sound';
+import { BackfillEntry } from './backfill-entry';
 
 const NAV: NavItem[] = [
   { id: 'console', label: 'Guard console', icon: ShieldCheck },
@@ -88,6 +90,7 @@ function GuardWorkspace() {
   const { session } = useSession();
   const [societyId, setSocietyId] = useState('');
   const [tab, setTab] = useState('console');
+  const [backfillOpen, setBackfillOpen] = useState(false);
   const [data, setData] = useState<GuardData>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -233,6 +236,8 @@ function GuardWorkspace() {
       societies={societies}
       activeSocietyId={societyId}
       onSocietyChange={(id) => {
+        setBackfillOpen(false);
+        if (id !== societyId) setData(EMPTY);
         setSocietyId(id);
         setTab('console');
       }}
@@ -256,6 +261,11 @@ function GuardWorkspace() {
             </p>
           </div>
           <div className="head-actions">
+            {tab !== 'visitors' ? (
+              <button className="btn" type="button" onClick={() => setBackfillOpen(true)} disabled={loading || !data.accessPoints.length}>
+                <ScrollText size={14} /> Record outage entry
+              </button>
+            ) : null}
             <button className="btn" type="button" onClick={reload} disabled={loading}>
               <RefreshCw size={14} /> Refresh
             </button>
@@ -286,7 +296,9 @@ function GuardWorkspace() {
 
         {tab === 'console' ? (
           <ConsoleTab
+            key={societyId}
             data={data}
+            canOpenGate={activeSociety?.role === 'GUARD'}
             loading={loading}
             pending={pending}
             expected={expected}
@@ -318,6 +330,14 @@ function GuardWorkspace() {
         )}
       </main>
 
+      {backfillOpen ? (
+        <BackfillEntry societyId={societyId} accessPoints={data.accessPoints} onClose={() => setBackfillOpen(false)} onSaved={() => {
+          setBackfillOpen(false);
+          setTab('log');
+          reload();
+          notify('Outage entry recorded');
+        }} />
+      ) : null}
       {toast ? <Toast message={toast.message} error={toast.error} onClose={() => setToast(null)} /> : null}
     </AppShell>
   );
@@ -325,6 +345,7 @@ function GuardWorkspace() {
 
 function ConsoleTab({
   data,
+  canOpenGate,
   loading,
   pending,
   expected,
@@ -335,6 +356,7 @@ function ConsoleTab({
   notify,
 }: {
   data: GuardData;
+  canOpenGate: boolean;
   loading: boolean;
   pending: PassView[];
   expected: PassView[];
@@ -348,42 +370,6 @@ function ConsoleTab({
   const primaryGate = data.accessPoints[0];
   const [gateVisualState, setGateVisualState] = useState<VisualGateState>('CLOSED');
   const [emergencyActive, setEmergencyActive] = useState(false);
-  const gateTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
-
-  const clearGateTimers = useCallback(() => {
-    gateTimersRef.current.forEach((t) => clearTimeout(t));
-    gateTimersRef.current = [];
-  }, []);
-
-  useEffect(() => {
-    return () => clearGateTimers();
-  }, [clearGateTimers]);
-
-  const scheduleGateSequence = useCallback(
-    (steps: { delay: number; state: VisualGateState }[]) => {
-      clearGateTimers();
-      for (const step of steps) {
-        const timer = setTimeout(() => {
-          setGateVisualState(step.state);
-        }, step.delay);
-        gateTimersRef.current.push(timer);
-      }
-    },
-    [clearGateTimers],
-  );
-
-  function handleOpenPulse() {
-    if (emergencyActive) return;
-    clearGateTimers();
-    setGateVisualState('OPENING');
-    playAuthorizedChime();
-    notify('Gate opened for 10-second pulse');
-    scheduleGateSequence([
-      { delay: 500, state: 'OPEN' },
-      { delay: 8000, state: 'CLOSING' },
-      { delay: 10000, state: 'CLOSED' },
-    ]);
-  }
 
   // Gate state on screen must reflect what the server accepted: if the command
   // fails, the guard has to know the barrier may NOT have moved. An emergency hold or
@@ -438,7 +424,6 @@ function ConsoleTab({
   }
 
   function handleEmergencyHold() {
-    clearGateTimers();
     if (emergencyActive) void releaseEmergencyHold('Security guard released emergency hold');
     else void activateEmergencyHold();
   }
@@ -479,10 +464,8 @@ function ConsoleTab({
           location={primaryGate?.location}
           emergencyActive={emergencyActive}
           interactive
-          onOpenPulse={handleOpenPulse}
           onEmergencyHold={handleEmergencyHold}
           onResetGate={() => {
-            clearGateTimers();
             if (emergencyActive) {
               void releaseEmergencyHold('Security guard reset gate state');
             } else {
@@ -495,18 +478,8 @@ function ConsoleTab({
       <section className="section-gap split">
         <VerifyPanel
           accessPoints={data.accessPoints}
-          onVerified={(decision) => {
-            if (decision === 'AUTHORIZED' && !emergencyActive) {
-              clearGateTimers();
-              setGateVisualState('OPENING');
-              scheduleGateSequence([
-                { delay: 500, state: 'OPEN' },
-                { delay: 5000, state: 'CLOSING' },
-                { delay: 7000, state: 'CLOSED' },
-              ]);
-            }
-            onVerified();
-          }}
+          canOpenGate={canOpenGate}
+          onVerified={onVerified}
           notify={notify}
         />
         <div className="panel">
@@ -615,11 +588,13 @@ function ConsoleTab({
 
 function VerifyPanel({
   accessPoints,
+  canOpenGate,
   onVerified,
   notify,
 }: {
   accessPoints: AccessPoint[];
-  onVerified: (decision: VerifyResponse['decision']) => void;
+  canOpenGate: boolean;
+  onVerified: () => void;
   notify: (message: string, error?: boolean) => void;
 }) {
   const [accessPointId, setAccessPointId] = useState('');
@@ -627,7 +602,8 @@ function VerifyPanel({
   const [credential, setCredential] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [result, setResult] = useState<VerifyResponse | null>(null);
+  const [result, setResult] = useState<(VerifyResponse & { accessPointId: string }) | null>(null);
+  const verifiedGate = accessPoints.find((gate) => gate.id === result?.accessPointId);
 
   useEffect(() => {
     if (!accessPoints.length) return;
@@ -652,7 +628,7 @@ function VerifyPanel({
           credential: credential.trim(),
         }),
       });
-      setResult(response);
+      setResult({ ...response, accessPointId });
       setCredential('');
       if (response.decision === 'AUTHORIZED') {
         playAuthorizedChime();
@@ -660,7 +636,7 @@ function VerifyPanel({
       } else {
         playDeniedBuzzer();
       }
-      onVerified(response.decision);
+      onVerified();
     } catch (caught) {
       playDeniedBuzzer();
       setError(errorMessage(caught));
@@ -692,10 +668,18 @@ function VerifyPanel({
                   </div>
                   <div className="small" style={{ opacity: 0.7, marginTop: 2 }}>
                     {reasonLabel(result.reasonCode)}
-                    {result.commandId ? ' · gate command issued' : ''}
                   </div>
                 </div>
               </div>
+              {canOpenGate && result.decision === 'AUTHORIZED' && result.gateOpenExpiresAt && verifiedGate ? (
+                <GateOpenAction
+                  key={result.accessEventId}
+                  gate={verifiedGate}
+                  accessEventId={result.accessEventId}
+                  expiresAt={result.gateOpenExpiresAt}
+                  onOpened={onVerified}
+                />
+              ) : null}
             </div>
           ) : null}
           <div className="form-grid">
@@ -705,7 +689,11 @@ function VerifyPanel({
                 className="select"
                 id="verify-gate"
                 value={accessPointId}
-                onChange={(event) => setAccessPointId(event.target.value)}
+                onChange={(event) => {
+                  setAccessPointId(event.target.value);
+                  setResult(null);
+                }}
+                disabled={submitting}
                 required
               >
                 {accessPoints.map((gate) => (
@@ -950,7 +938,7 @@ function LogTab({
                   <tr key={event.id}>
                     <td className="small">{formatDateTime(event.requestedAt, timezone)}</td>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{event.pass?.visitor.name ?? 'Unknown'}</div>
+                      <div style={{ fontWeight: 600 }}>{event.backfilledAt ? event.meta?.logReference : event.pass?.visitor.name ?? 'Unknown'}</div>
                       <div className="tiny muted">
                         {event.pass ? `Flat ${event.pass.flat.flatNumber}` : 'No linked pass'}
                       </div>
@@ -961,7 +949,7 @@ function LogTab({
                       <div className="tiny muted">{titleCase(event.source)}</div>
                     </td>
                     <td>
-                      <DecisionBadge decision={event.decision} />
+                      {event.backfilledAt ? <Badge tone="neutral">Backfilled</Badge> : <DecisionBadge decision={event.decision} />}
                       <div style={{ marginTop: 4 }}>
                         <ReasonText code={event.reasonCode} />
                       </div>

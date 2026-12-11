@@ -104,7 +104,7 @@ export class AccessController {
     if (!accessPoint) {
       throw AppException.forbidden('WRONG_ACCESS_POINT', 'Access point not found');
     }
-    await this.authz.society(req.user!.sub, accessPoint.societyId, ['SOCIETY_ADMIN', 'GUARD']);
+    const membership = await this.authz.society(req.user!.sub, accessPoint.societyId, ['SOCIETY_ADMIN', 'GUARD']);
     const limit = await this.rateLimit.hit(`manual-verify:${req.user!.sub}`, 60, 60);
     if (!limit.allowed) throw AppException.tooMany('Too many verification attempts. Try again shortly.');
     return this.engine.verify({
@@ -115,6 +115,7 @@ export class AccessController {
       requestId: crypto.randomUUID(),
       source: 'GUARD_CONSOLE',
       actorUserId: req.user!.sub,
+      actorRole: membership.role,
     });
   }
 

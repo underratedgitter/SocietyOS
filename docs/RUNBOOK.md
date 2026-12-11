@@ -31,8 +31,11 @@ never paste their values into an incident channel.
      [PostgreSQL unavailable](#postgresql-unavailable).
    - `redis: degraded` → authentication limits fail closed. Gate verification
      continues with per-process limits.
-   - `mqtt: degraded` → guard and kiosk verification still work, but device
-     verification returns `CONTROLLER_UNAVAILABLE` and no gate opens.
+   - `mqtt: degraded` → guard and kiosk verification still work. A guard's
+     **Open gate** action and native device actuation return
+     `CONTROLLER_UNAVAILABLE`. Guards with an allowed decision can use the
+     site's manual opening procedure. Offline-enabled edge readers apply local
+     policy when their next snapshot reports MQTT down.
 4. Correlate a failing request by `x-request-id` from the browser response with
    the API log line and the `requestId` in the error envelope.
 5. Record the timeline in the incident ticket. Do not restart containers before
@@ -80,6 +83,26 @@ placeholder secrets or an `http://` `WEB_URL`.
    resulting window of lost data in the incident ticket. Redis contents are
    expendable.
 
+### Record entries after an outage
+
+During an outage, use the site's approved manual process to record entries on
+paper. Capture the time of each entry and assign it a unique paper-log
+reference. Keep names, pass codes, and other personal information out of that
+reference. After recovery, open **Record outage entry** in the Guard Console and enter
+the actual local time and paper-log reference. Correct the workstation time
+zone first if it differs from the site's time zone. Society administrators and guards can also
+use `POST /api/v1/societies/<societyId>/access-events/backfill` with an
+offset-qualified `occurredAt`, the `logReference`, and a UUID `requestId` reused
+for retries.
+
+Entries more than two minutes in the future and entries older than
+`ACCESS_BACKFILL_WINDOW_HOURS` (72 hours by default) are rejected. An entry up to
+two minutes ahead, which workstation clock skew can cause, is recorded at the
+server time. Verify the backfilled row in **Entry log** and its
+`ACCESS_EVENT_BACKFILLED` audit entry. The record includes the operator, actual
+entry time, and import time. Backfill only paper entries missing from the
+ledger. The operation leaves gates and pass counts untouched.
+
 ## Gate does not open
 
 Work from the outside in:
@@ -87,11 +110,22 @@ Work from the outside in:
 1. **Did the API authorize the credential?** Guard console → *Entry log* shows
    the decision and `reasonCode`. Denials are expected for expired, revoked,
    exhausted or wrong-gate passes.
-2. **Was a command issued?** Guard console → *Gate commands* (or admin *Gates &
-   devices*) shows `ISSUED`, `ACKNOWLEDGED`, `EXECUTED`, `FAILED` or `EXPIRED`.
-3. **Is the controller online?** Admin *Gates & devices* shows `lastSeenAt` and
-   status. A controller disables after missed heartbeats in the UI; the API
-   still records it `ACTIVE` until an operator disables it.
+2. **Did the guard press Open gate?** Verification in the guard console (and
+   in kiosk mode, which uses the same endpoint) only records the decision and
+   never opens the gate; only a guard sees the Open gate button, in the
+   console and on the kiosk, and administrators do not. The same guard can issue
+   one command at the verified gate within 60 seconds by default. Check the
+   `GUARD_GATE_OPEN` audit action for the attempt outcome and the command ID if
+   one was issued. Unauthenticated and rate-limited attempts are written to the
+   API log, not the audit trail. The API limits attempts to 20 per minute per
+   signed-in user or per IP for unauthenticated requests. A `503
+   CONTROLLER_UNAVAILABLE` happens before any command is created and can be
+   retried; a `502 GATE_COMMAND_DISPATCH_FAILED` means delivery is uncertain,
+   so the gate must be opened manually.
+3. **Is the controller online?** Guard actuation needs an active native
+   controller assigned to that gate, a command signing credential, a heartbeat
+   in the last two minutes and a connected broker. If the console reports that
+   the controller is unavailable, follow the site's manual opening procedure.
 4. **Is the broker up?**
 
    ```bash
@@ -100,13 +134,14 @@ Work from the outside in:
    curl -fsS "https://$NGINX_PUBLIC_HOST/api/v1/readyz" | jq '.components.mqtt'
    ```
 
-5. If the command is `EXPIRED`, the 30-second window passed before delivery. The
-   visitor can present the credential again; uses are only consumed at
-   authorization, not on a failed delivery. Check the access event before
-   assuming a free retry.
-6. If commands are `ISSUED` but never acknowledged, check the device firmware,
-   its broker credentials and the topic ACL. With the shared device identity,
-   confirm the controller uses `societyos-device`.
+5. Guard console → *Gate commands* (or admin *Gates & devices*) shows `ISSUED`,
+   `ACKNOWLEDGED`, `EXECUTED`, `FAILED` or `EXPIRED`. Issuing a command uses the
+   verification's open opportunity even if MQTT delivery later fails. Visitor
+   pass uses are counted at authorization. Check the current command status and
+   confirm physical gate position at the site.
+6. If commands remain `ISSUED`, check the device firmware, its broker
+   credentials and the topic ACL. With the shared device identity, confirm the
+   controller uses `societyos-device`.
 
 Never hand-open a gate by publishing an MQTT message. Commands must carry the
 per-device HMAC signature and are validated against the command row.
@@ -116,6 +151,14 @@ per-device HMAC signature and are validated against the command row.
 The API reconnects every 3 seconds. Mosquitto refuses connections when the
 password file or ACL is missing, unreadable or out of sync with
 `MQTT_USERNAME`/`MQTT_PASSWORD`.
+
+If HTTPS stays up, check the edge health log for `edgeState: OFFLINE`, and verify
+that the reader follows the configured local policy and replay continues. Check
+for `ONLINE` after broker recovery and pending replay. Inspect Security Alerts for
+`EDGE_LOCAL_AUDIT_ERROR`, `EDGE_LOCAL_OUTPUT_ERROR`, `EDGE_CLOCK_ERROR` and
+`EDGE_OFFLINE_EVENTS_REJECTED`. Check the controller logs and retained journal
+events for details. The API throttles warnings to one per controller and fault
+type per hour. See [Edge offline gate control](EDGE_OFFLINE.md).
 
 ```bash
 sos logs mosquitto | grep -i 'denied\|not authorised\|error'
@@ -199,6 +242,18 @@ reachable.
 - If the controller reports `FAULT`, disable it to stop accepting credentials at
   that gate and route visitors to another access point.
 
+### Edge hardware hold or obstruction
+
+- Check the edge connector log for hardware input communication loss, fire hold
+  acknowledgment failure, and relay close errors. Match the logged point to
+  the installed wiring and confirm physical gate position on site.
+- Fire input loss can assert a durable hold. After site staff confirm it is
+  safe to reset, restore communications and confirm the fire contact is
+  normal. Use the authenticated local reset. A 503 can indicate a fire input
+  that is still unsafe to reset or an obstruction that is deferring relay
+  release. Keep the physical interlocks in service and confirm the result at
+  the gate. [Edge local reset and input settings](EDGE_OFFLINE.md#built-in-hardware-adapters)
+
 ## Redis outage
 
 Redis backs rate limiting. Production startup requires a successful Redis
@@ -242,6 +297,30 @@ is locked out of verification until that window expires. Repeated `MFA_VERIFY_FA
 mean its password is likely known to someone else: rotate it and investigate.
 If a code was already accepted, wait for the next one. Complete administrator sign-in on the website when using a mobile
 device.
+
+### Review resident registrations
+
+In the Society Admin Console, open **Residents** and review **Pending resident
+registrations**. Check the applicant and requested flat before approving.
+Approval activates their resident account and links the requested flat. For an
+older request showing **No flat on file**, approve after verifying the resident,
+then assign their flat from the resident directory. Rejection requires a reason
+and disables the pending membership. The API audits both decisions and queues a
+notice through configured SMS or the notification webhook for email delivery.
+
+### Invite a platform administrator
+
+1. Sign in as an enrolled platform administrator. In the Platform Console,
+   open **Invite platform admin** and enter the new administrator's name, unused
+   email address, and a fresh code from your authenticator app.
+2. Share the link privately with the intended recipient. It expires after
+   24 hours and can be used once. Issuing a new invite for the same address
+   invalidates the earlier link. Use a new authenticator code for each invite.
+3. The recipient opens the link, chooses a password, then signs in to enroll
+   app TOTP. Platform privileges become available after enrollment. Have them
+   store their one-time recovery codes securely.
+4. Verify the `PLATFORM_ADMIN_INVITE_CREATED` and
+   `PLATFORM_ADMIN_INVITE_ACCEPTED` audit events.
 
 ### Reset an administrator's MFA
 

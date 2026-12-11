@@ -45,7 +45,7 @@ Severity describes release impact. Confirmed means a regression test, configurat
 
 | Area | Evidence and limits |
 | --- | --- |
-| Access control and authentication | Application guards, scoped data access, temporary-password enforcement and cross-society negative tests. See `apps/api/src/auth/society-scope.guard.ts:25`, `apps/api/src/auth/jwt-auth.guard.ts:126` and `apps/api/test/e2e/tenant-lifecycle.e2e-spec.ts:296`. No database RLS policy found. |
+| Access control and authentication | Application guards, scoped data access, temporary-password enforcement and cross-society negative tests. See `apps/api/src/auth/society-scope.guard.ts:25`, `apps/api/src/auth/jwt-auth.guard.ts:126` and `apps/api/test/e2e/tenant-lifecycle.e2e-spec.ts:296`. PostgreSQL row-level security enforces tenant policies on 38 tables for the non-owner API role. The platform administrator invite table also requires a named bypass. See [RLS policies](RLS.md). |
 | Injection and integrity | Reviewed DTO validation and the parameterized Prisma advisory lock. Existing idempotency and access engine tests cover result replay and atomic redemption. See `apps/api/src/main.ts`, `apps/api/src/visitors/idempotency.service.ts:11` and `apps/api/test/idempotency.spec.ts:169`. |
 | XSS, CSRF and SSRF | Reviewed Nginx/browser headers, CORS, SameSite cookie settings and selected outbound notification endpoint checks. See `infrastructure/nginx/nginx.conf`, `apps/api/src/auth/auth.controller.ts:204` and `apps/api/src/notifications/web-push-endpoint.ts`. No exhaustive endpoint or browser security review. |
 | Secrets, cryptography and rate limiting | Credential/signature, Redis outage, and production configuration tests cover rejection of development secrets, credential hashing, signed commands, revoked scope, and failure behavior. See `apps/api/test/credentials.spec.ts:21`, `apps/api/test/rate-limit.spec.ts:158` and `apps/api/test/security-audit.spec.ts`. |
@@ -89,3 +89,16 @@ The application workflow used Linux, Node 22.23.5, pnpm 12.15.0, `CI=true`, the 
 | `shasum -a 256` on the four blueprint PDF paths | 0 | Both root PDFs matched their `docs/requirements` counterparts and the root copies were removed with approval. |
 
 The focused production environment regressions returned 1 before the fixes and 0 afterward. The original security report is historical evidence of its own commands only. The current run independently exercised its tenant isolation, credential hashing, rate-limit and idempotency claims.
+
+## Launch packs
+
+Working documents for the launch blockers. Each is engineering-prepared; none replaces the professional or owner sign-off it names.
+
+| Pack | Use |
+| --- | --- |
+| [Pilot runbook](PILOT_RUNBOOK.md) | Supervised pilot at one or two societies: entry and exit criteria, training, manual fallback |
+| [Gate installer acceptance](GATE_INSTALLER_ACCEPTANCE.md) | Site acceptance sheet for edge offline control, for a qualified installer |
+| [Penetration test scope](PENTEST_SCOPE.md) | Scope and rules of engagement for the independent pentest |
+| [Pentest staging preparation](PENTEST_STAGING_PREP.md) | Isolated staging environment for the testers |
+| [Production go-live checklist](PRODUCTION_GOLIVE.md) | Hosting, TLS, backups, restore, PITR, paging and rollback |
+| [Legal review brief](legal/LEGAL_REVIEW_BRIEF.md) | DPDP Act 2023 questions for counsel |

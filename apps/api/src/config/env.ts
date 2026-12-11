@@ -40,6 +40,8 @@ export interface AppEnv {
   cookieSecure: boolean;
   swaggerEnabled: boolean;
   rateLimitEnabled: boolean;
+  accessBackfillWindowHours: number;
+  guardGateOpenWindowSeconds: number;
   notificationWebhookUrl?: string;
   notificationWebhookSecret?: string;
   smsProvider: 'twilio' | 'msg91' | 'mock';
@@ -100,7 +102,7 @@ function int(name: string, fallback: number): number {
   if (!raw) return fallback;
   if (!/^\d+$/.test(raw)) fail(`${name} must be a positive integer`);
   const parsed = Number.parseInt(raw, 10);
-  if (!Number.isFinite(parsed) || parsed <= 0) fail(`${name} must be a positive integer`);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) fail(`${name} must be a positive integer`);
   return parsed;
 }
 
@@ -363,6 +365,8 @@ export function loadEnv(): AppEnv {
   if (isProduction && paymentsMockMode) fail('PAYMENTS_MOCK_MODE must not be enabled in production');
 
   const rateLimitEnabled = bool('RATE_LIMIT_ENABLED', true);
+  const guardGateOpenWindowSeconds = int('GUARD_GATE_OPEN_WINDOW_SECONDS', 60);
+  if (guardGateOpenWindowSeconds > 300) fail('GUARD_GATE_OPEN_WINDOW_SECONDS must be at most 300');
   if (isProduction && !rateLimitEnabled) fail('RATE_LIMIT_ENABLED must not be disabled in production');
   if (rateLimitEnabled) {
     // Per-process fallback counters are not shared across replicas.
@@ -448,6 +452,8 @@ export function loadEnv(): AppEnv {
     cookieSecure,
     swaggerEnabled: bool('ENABLE_SWAGGER', !isProduction),
     rateLimitEnabled,
+    accessBackfillWindowHours: int('ACCESS_BACKFILL_WINDOW_HOURS', 72),
+    guardGateOpenWindowSeconds,
     notificationWebhookUrl: process.env.NOTIFICATION_WEBHOOK_URL?.trim() || undefined,
     notificationWebhookSecret: process.env.NOTIFICATION_WEBHOOK_SECRET?.trim() || undefined,
     smsProvider,

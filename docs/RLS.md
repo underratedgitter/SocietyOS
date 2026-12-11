@@ -128,6 +128,8 @@ platform-level `AuditLog`, `SecurityAlert` and `Notification` rows, and erasure
 requests of platform administrators. PostgreSQL checks `INSERT ... RETURNING`,
 which Prisma's `create` uses, against the read policy too. Code that writes such
 rows therefore runs inside a bypass (sign-in, session, privacy, bootstrap).
+The platform-only `PlatformAdminInvite` table also requires an explicit RLS
+bypass for every operation. It sits outside the 38 tenant tables.
 
 The existing tenant-integrity triggers (`20261030162000_tenant_integrity`) run
 as the app role, so their parent lookups are filtered too. A row pointing at
@@ -195,11 +197,13 @@ is set anywhere else.
 | `AUTH_SIGN_IN` | `auth.service.ts` `login`, `loginWithOidc`, `verifyMfa`; `oidc.controller.ts` callback failure audit | No society is known before sign-in. Reads the user's memberships in every society and writes society-less audit rows | `rls.e2e-spec.ts` (password sign-in), `mfa` (MFA verify), `oidc` (OIDC sign-in). The callback-failure audit is not asserted |
 | `AUTH_SESSION` | `jwt-auth.guard.ts` session check; `auth.service.ts` `refresh`, `changePassword`, `me`; `oidc.controller.ts` link and unlink | Validates the session and its active roles across societies. Lists the user's own memberships. Writes society-less account audit rows | `rls.e2e-spec.ts` (`/auth/me`), every authenticated e2e test (session check), `auth` (refresh, change password). OIDC link and unlink are not exercised end to end |
 | `MEMBER_SOCIETIES` | `tenant-scope.ts` `activeMemberships` | Reads the caller's own active memberships to build the member-society scope | `rls.e2e-spec.ts` |
-| `TENANT_RESOLVE` | `tenant-scope.ts` `ownerSocietyId` (flat, building, device, gate command); `visitor-passes.service.ts` `loadPassOr404`; `access.controller.ts` (three access-point lookups); `payments.service.ts` `scopeToInvoice` | The route names a row, not a society. Reads that one row (or its society id) to bind the request, and the caller then authorizes there. Inside an already-scoped request nothing is resolved | `rls.e2e-spec.ts` (passes, flats, Razorpay webhook), `access-flow`, `device-lifecycle` |
+| `TENANT_RESOLVE` | `tenant-scope.ts` `ownerSocietyId` (flat, building, device, gate command); `visitor-passes.service.ts` `loadPassOr404`; `access.controller.ts` and `guard-gate-open.http.ts` (access-point lookups); `payments.service.ts` `scopeToInvoice` | The route names a row, not a society. Reads that one row (or its society id) to bind the request, and the caller then authorizes there. Inside an already-scoped request nothing is resolved | `rls.e2e-spec.ts` (passes, flats, Razorpay webhook), `access-flow`, `device-lifecycle`, `device-protocol` |
+| `GUARD_GATE_OPEN_AUDIT` | `guard-gate-open.http.ts` `GuardGateOpenFilter` | Writes the audit row for an authenticated attempt that fails before authorization binds a society, attributed to the access point's society when it resolves. Unauthenticated and rate-limited attempts are logged, not audited | `device-protocol` |
 | `PLATFORM_CREATE_SOCIETY` | `societies.service.ts` `createSociety` | Platform administrators create a society, its admin user and membership | `tenant-lifecycle` |
 | `PLATFORM_SOCIETY_DIRECTORY` | `societies.service.ts` `listMine` (platform admins only) | Platform administrators list every society | `rls.e2e-spec.ts` |
 | `PASSWORD_SET` | `auth.service.ts` `setPasswordWithToken` | A resident redeeming a password-set invite is not signed in and names no society. Reads the invite, updates the global user row and writes a society-less audit row | `password-set-invite` (unit test; not covered by the e2e suite) |
 | `PLATFORM_MFA_RESET` | `auth.service.ts` `resetMfa` | A platform administrator resets another user's MFA | `mfa` |
+| `PLATFORM_ADMIN_INVITE` | `platform-admin-invites.service.ts` `issue`, `accept` | Issues or redeems a platform-wide invite and writes its society-less audit row | `admin-workflows.e2e-spec.ts`, `rls.e2e-spec.ts` |
 | `BOOTSTRAP_ADMIN` | `cli/bootstrap-admin.ts` | Creates the first platform administrator and its society-less audit row, outside Nest | `bootstrap-admin` (the CLI runs as the app role against a policy-protected `AuditLog`) |
 | `MAINTENANCE_SWEEP` | `maintenance.service.ts` `sweep` | Expiry and retention run over every society | `rls.e2e-spec.ts`, `privacy` |
 | `NOTIFICATION_OUTBOX_DRAIN` | `notifications.service.ts` `drain` | The outbox dispatcher delivers for every society | `rls.e2e-spec.ts` |

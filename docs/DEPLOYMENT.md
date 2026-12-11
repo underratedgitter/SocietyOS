@@ -153,6 +153,8 @@ directly on the API container.
 | `MQTT_TLS_REJECT_UNAUTHORIZED` | no | Defaults to `true`. Production requires certificate verification |
 | `COOKIE_SECURE` | no | Defaults to `true` in production; keep it true |
 | `RATE_LIMIT_ENABLED` | no | Defaults to `true` |
+| `ACCESS_BACKFILL_WINDOW_HOURS` | no | Maximum age of a manually backfilled access entry in hours. Use a positive integer. Defaults to `72` |
+| `GUARD_GATE_OPEN_WINDOW_SECONDS` | no | Seconds after an allowed guard verification in which the same guard can issue one **Open gate** command at that access point. Defaults to `60` and accepts integers from `1` to `300` |
 | `CORS_ORIGINS` | no | Extra comma-separated origins; `WEB_URL` is always allowed |
 | `NOTIFICATION_WEBHOOK_URL` / `NOTIFICATION_WEBHOOK_SECRET` | no | Outbound notification delivery |
 | `SMS_PROVIDER` / `TWILIO_*` / `MSG91_*` | no | Automated SMS delivery (`twilio`, `msg91`, or `mock`) |
@@ -321,9 +323,11 @@ sos exec -T api \
 
 Retrieve the temporary password from the private file through your secure
 credential handoff. Change it at first sign-in and remove the file afterward.
-The command creates the account and its `PLATFORM_ADMIN_BOOTSTRAPPED` audit
-entry in one transaction. It refuses to modify an existing user when re-run for
-the same email.
+The command creates the first account and its `PLATFORM_ADMIN_BOOTSTRAPPED`
+audit entry in one transaction. It refuses to run once a platform administrator
+exists. Enroll app TOTP at first sign-in, then use **Invite platform admin** in
+the Platform Console to add a second administrator. See
+[Invite a platform administrator](RUNBOOK.md#invite-a-platform-administrator).
 
 Verify:
 
@@ -548,6 +552,21 @@ re-run `prisma migrate deploy`.
 Point your uptime monitor at `/healthz` and an alert at `/api/v1/readyz`
 returning non-200. A `degraded` broker or Redis shows up in `readyz` and should
 page only if gate verification is affected.
+
+For offline-enabled gate readers, update the API before the edge connector so
+its authenticated snapshot includes MQTT readiness. Monitor the connector's
+health logs and the admin Security Alerts view for output, audit, clock and
+offline replay faults. These alerts describe the controller's reports and API
+replay results. See [Edge offline gate control](EDGE_OFFLINE.md) for alert names
+and commissioning checks.
+
+### Optional on-site edge hardware
+
+Commission the local inputs and relays on a restricted hardware network before
+enabling live actuation. Record fire-safety professional approval for each
+entry configured to release on a fire alarm. Test the independent emergency
+release and obstruction interlocks with the connector powered off.
+[Edge hardware configuration and commissioning](EDGE_OFFLINE.md#built-in-hardware-adapters)
 
 ## Scaling limits
 

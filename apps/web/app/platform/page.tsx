@@ -9,6 +9,7 @@ import { apiRequest } from '@/lib/api';
 import type { SocietySummary } from '@/lib/types';
 import { formatDate } from '@/lib/format';
 import { CredentialReveal, EmptyState, Modal, Notice, errorMessage } from '@/components/ui';
+import { InvitePlatformAdmin } from './invite-admin';
 
 const NAV: NavItem[] = [{ id: 'societies', label: 'Societies', icon: Building2 }];
 
@@ -31,6 +32,7 @@ function PlatformWorkspace() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [open, setOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
   const [created, setCreated] = useState<CreateResult | null>(null);
 
   async function load() {
@@ -70,6 +72,7 @@ function PlatformWorkspace() {
             </p>
           </div>
           <div className="head-actions">
+            <button className="btn" type="button" onClick={() => setInviteOpen(true)}>Invite platform admin</button>
             <button className="btn btn-ghost" type="button" onClick={() => void load()} disabled={loading}>
               <RotateCw size={14} /> Refresh
             </button>
@@ -153,6 +156,8 @@ function PlatformWorkspace() {
           )}
         </section>
       </div>
+
+      {inviteOpen ? <InvitePlatformAdmin onClose={() => setInviteOpen(false)} /> : null}
 
       {open ? (
         <CreateSocietyModal
