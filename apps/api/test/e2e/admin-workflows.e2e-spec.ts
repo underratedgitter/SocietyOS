@@ -88,7 +88,8 @@ describe('Admin workflows (integration)', () => {
     await admin.post(reject).send({ reason: 'Unit could not be verified' }).expect(201);
     await request(server).post('/api/v1/auth/login').send({ email: rejected.email, password: PASSWORD }).expect(403);
     expect(await owner.residentFlatMembership.count({ where: { userId: rejected.id } })).toBe(0);
-    expect(await owner.auditLog.findMany({ where: { societyId: societyA, entityId: { in: [approved.id, rejected.id] }, action: { in: ['RESIDENT_REGISTRATION_APPROVED', 'RESIDENT_REGISTRATION_REJECTED'] } }, orderBy: { createdAt: 'asc' } }))
+    const decisions = await owner.auditLog.findMany({ where: { societyId: societyA, action: { in: ['RESIDENT_REGISTRATION_APPROVED', 'RESIDENT_REGISTRATION_REJECTED'] } }, orderBy: { createdAt: 'asc' } });
+    expect(decisions.filter((row) => [approved.id, rejected.id].includes((row.meta as { userId?: string } | null)?.userId ?? '')))
       .toMatchObject([{ action: 'RESIDENT_REGISTRATION_APPROVED', actorRole: 'SOCIETY_ADMIN' }, { action: 'RESIDENT_REGISTRATION_REJECTED', meta: { reason: 'Unit could not be verified' } }]);
   });
 
