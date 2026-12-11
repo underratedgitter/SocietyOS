@@ -1,12 +1,15 @@
 # Operations runbook
 
-On-call procedures for the single-host pilot deployment. Commands assume the
-repository root on the host and the production compose file:
+Run these commands from the repository root on the deployment host. Define
+the alias with the production base, observability overlay and host digest file.
 
 ```bash
-alias sos='docker compose -f docker-compose.prod.yml'
+alias sos='docker compose --env-file /dev/null -f docker-compose.prod.yml -f docker-compose.observability.yml -f /etc/societyos/compose.digest.yml'
 ```
 
+If MQTT TLS is published, add `-f docker-compose.mqtt-tls.yml` before the
+digest file in the alias and in the production preflight command. Export the
+host settings in the [deployment guide](DEPLOYMENT.md) before running Compose.
 Keep the [Compose secret files](DEPLOYMENT.md#1-configure-secrets) and generated
 broker credentials in the secret manager;
 never paste their values into an incident channel.
@@ -18,8 +21,8 @@ never paste their values into an incident channel.
 
    ```bash
    sos ps
-   curl -fsS http://localhost/healthz
-   curl -fsS http://localhost/api/v1/readyz | jq
+   curl -fsS "https://$NGINX_PUBLIC_HOST/healthz"
+   curl -fsS "https://$NGINX_PUBLIC_HOST/api/v1/readyz" | jq
    sos logs --since=15m api web nginx
    ```
 
@@ -75,7 +78,7 @@ placeholder secrets or an `http://` `WEB_URL`.
 3. If the database is corrupted, choose a timestamp before the incident and
    follow the [PITR procedure](#recover-to-a-timestamp). Use the last verified
    logical backup when a continuous WAL chain is unavailable.
-4. After recovery, run `curl -fsS http://localhost/api/v1/readyz`, sign in, and
+4. After recovery, run `curl -fsS "https://$NGINX_PUBLIC_HOST/api/v1/readyz"`, sign in, and
    check that new access events appear. Record the recovery point and the
    resulting window of lost data in the incident ticket. Redis contents are
    expendable.
@@ -128,7 +131,7 @@ Work from the outside in:
    ```bash
    sos ps mosquitto
    sos logs --tail=100 mosquitto
-   curl -fsS http://localhost/api/v1/readyz | jq '.components.mqtt'
+   curl -fsS "https://$NGINX_PUBLIC_HOST/api/v1/readyz" | jq '.components.mqtt'
    ```
 
 5. Guard console → *Gate commands* (or admin *Gates & devices*) shows `ISSUED`,
@@ -489,6 +492,11 @@ from a timestamp recovery):
    timestamp you recover.
 
 ## Routine checks
+
+After a paging configuration change, run
+`sh infrastructure/scripts/alert-test-fire.sh` from the deployment host during
+an approved drill. Give the on-call recipient the reported drill ID and record
+when they confirm receipt. See [monitoring and paging](RELEASE.md#monitoring-and-paging).
 
 Daily:
 

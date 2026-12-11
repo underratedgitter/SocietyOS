@@ -1,4 +1,4 @@
-# Opt in with -f docker-compose.prod.yml -f docker-compose.observability.yml.
+# Include after docker-compose.prod.yml and before the host digest override.
 services:
   api:
     environment:
@@ -23,15 +23,23 @@ services:
   alertmanager:
     image: prom/alertmanager:v0.35.0
     restart: unless-stopped
+    entrypoint: ["/bin/sh", "/etc/alertmanager/societyos-start.sh"]
     command:
-      - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
       - --cluster.listen-address=
     ports:
       - "127.0.0.1:62903:9093"
+    secrets: [alertmanager_webhook_url, alertmanager_email_config]
+    tmpfs: [/tmp]
     volumes:
-      - "${OBS_ALERTMANAGER_CONFIG:-./infrastructure/observability/alertmanager.yml}:/etc/alertmanager/alertmanager.yml:ro"
+      - ./infrastructure/observability/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - ./infrastructure/observability/alertmanager-start.sh:/etc/alertmanager/societyos-start.sh:ro
       - alertmanager_data:/alertmanager
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 6
     networks: [private]
 
   grafana:
@@ -47,6 +55,12 @@ services:
       - ./infrastructure/observability/grafana/dashboards:/var/lib/societyos-dashboards:ro
       - grafana_data:/var/lib/grafana
     networks: [private]
+
+secrets:
+  alertmanager_webhook_url:
+    file: ${ALERTMANAGER_WEBHOOK_URL_FILE:-./infrastructure/docker/secrets/alertmanager_webhook_url}
+  alertmanager_email_config:
+    file: ${ALERTMANAGER_EMAIL_CONFIG_FILE:-./infrastructure/observability/alertmanager-email.yml}
 
 volumes:
   prometheus_data:

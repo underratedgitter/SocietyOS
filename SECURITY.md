@@ -75,8 +75,8 @@ Treat them as risks to close before a public or multi-society rollout.
   in-process. Running multiple replicas requires a queue and distributed locks.
   Production requires Redis-backed rate limiting at startup.
 - **MQTT is plaintext inside the compose network.** It must not be exposed
-  directly. Controllers on an untrusted network need a TLS listener or a TLS
-  terminator; otherwise broker credentials and traffic can be intercepted.
+  directly. Controllers on an untrusted network need the TLS listener;
+  otherwise broker credentials and traffic can be intercepted.
 - **Provision a broker identity per device.** Start with the API identity and
   create a scoped broker identity and ACL for every controller using
   the [deployment guide](docs/DEPLOYMENT.md#2-generate-broker-credentials).
@@ -113,8 +113,9 @@ Treat them as risks to close before a public or multi-society rollout.
 - [ ] [Compose secret files](docs/DEPLOYMENT.md#1-configure-secrets) use mode `600`, stay outside git and are backed up in a secret manager.
 - [ ] Generated Mosquitto `passwd` and `acl` files mounted read-only; broker
       port not published to the host.
-- [ ] TLS terminated in front of Nginx; the internal HTTP listener is restricted
-      to the TLS terminator. Remote devices connect through an MQTT TLS endpoint.
+- [ ] Nginx terminates TLS 1.2+ with a certificate for `NGINX_PUBLIC_HOST`; port 80
+      only redirects, unless `NGINX_HTTP_DEVICE_PUSH=on` is a deliberate choice for
+      terminals on an isolated network. Remote devices connect through an MQTT TLS endpoint.
 - [ ] PostgreSQL and Redis not published; strong database password; disk
       encryption at the host level.
 - [ ] `DATABASE_URL` uses the non-owner `societyos_app` role; the migration URL

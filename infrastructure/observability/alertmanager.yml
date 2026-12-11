@@ -1,11 +1,20 @@
-# Local evaluation and triage. Set OBS_ALERTMANAGER_CONFIG to a private
-# receiver configuration before relying on outbound pages.
 route:
   receiver: local
   group_by: [alertname]
   group_wait: 30s
   group_interval: 5m
   repeat_interval: 4h
+  routes:
+    - receiver: on-call
+      matchers: ['alertname="SocietyOSSyntheticPage"', 'severity="critical"']
+      group_by: [alertname, test_id]
+    - receiver: on-call
+      matchers: ['severity="critical"']
 
 receivers:
   - name: local
+  # The startup script appends optional email settings to this final receiver.
+  - name: on-call
+    webhook_configs:
+      - url_file: /run/secrets/alertmanager_webhook_url
+        send_resolved: true

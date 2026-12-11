@@ -5,6 +5,13 @@
 # needs BACKUP_S3_URI set to any placeholder. Preview PostgreSQL never archives
 # and needs no backup key or S3 credentials.
 services:
+  nginx:
+    ports: !override
+      - "${NGINX_HTTP_BIND:-127.0.0.1:80}:80"
+    secrets: !reset []
+    volumes:
+      - ./infrastructure/nginx/preview.conf.template:/etc/nginx/templates/site.conf.template:ro
+
   postgres:
     image: postgres:17.11-alpine3.24
     build: !reset null
