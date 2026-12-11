@@ -202,7 +202,13 @@ jobs:
       - name: Test production secret wiring
         run: sh infrastructure/tests/production-secrets.sh
       - name: Syntax-check ops scripts
-        run: for script in infrastructure/scripts/*.sh; do sh -n "$script"; done
+        run: |
+          for script in infrastructure/scripts/*.sh; do
+            case "$(head -n 1 "$script")" in
+              '#!/usr/bin/env bash'|'#!/bin/bash') bash -n "$script" ;;
+              *) sh -n "$script" ;;
+            esac
+          done
       - name: Test MQTT credential bootstrap
         run: sh infrastructure/tests/mqtt-credentials.sh
       - name: Test encrypted backup, PITR and scratch restore
