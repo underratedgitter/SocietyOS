@@ -61,8 +61,11 @@ describe('Admin workflows (integration)', () => {
     const ownFlat = await owner.residentFlatMembership.findFirstOrThrow({
       where: { user: { email: USERS.residentA.email }, endedAt: null, relationship: 'OWNER' },
     });
-    await household.post(`/api/v1/flats/${ownFlat.flatId}/members`)
-      .send({ name: 'Approved resident', email: approved.email, relationship: 'FAMILY' }).expect(403);
+    // A resident cannot enrol a registrant whose membership still awaits an administrator's decision.
+    const enrolment = await household.post(`/api/v1/flats/${ownFlat.flatId}/members`)
+      .send({ name: 'Approved resident', email: approved.email, relationship: 'FAMILY' }).expect(409);
+    expect((enrolment.body as { code: string }).code).toBe('MEMBERSHIP_NOT_ACTIVE');
+    await request(server).post('/api/v1/auth/login').send({ email: approved.email, password: PASSWORD }).expect(403);
     await guard.post(`${residents(societyA)}/${approved.id}/approve`).send({}).expect(403);
     await otherAdmin.get(residents(societyA)).expect(403);
     await otherAdmin.post(`${residents(societyA)}/${approved.id}/approve`).send({}).expect(403);
