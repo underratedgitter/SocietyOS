@@ -29,6 +29,23 @@ Follow the [deployment guide](DEPLOYMENT.md) for secrets and host setup. Add the
 
 To roll back, restore the previous release's pair of digest references, pull both, and reconcile with the same command. The API applies database migrations at startup. Check schema compatibility with the previous API before changing the image pair. For a schema-incompatible rollback, follow the database recovery procedure in the [operations runbook](RUNBOOK.md).
 
+## Cutover to encrypted backups and PITR
+
+The production PostgreSQL service now archives WAL with `archive_mode=on`. Before you recreate `postgres` with this release, make sure that:
+
+- `BACKUP_S3_URI` is exported in the deploy environment (and set in the cron environment for the backup jobs). Compose refuses to start without it. Set `BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION` and `BACKUP_S3_PATH_STYLE` as the provider requires.
+- The `backup_s3_credentials` and `backup_public_key` secret files exist under `infrastructure/docker/secrets/`, as described in [Backups and restore](DEPLOYMENT.md#5-backups-and-restore).
+- The bucket is reachable from the host and the credential can write to the prefix.
+
+With `archive_mode=on`, PostgreSQL keeps each WAL segment until it archives it. If the bucket, credentials or key are wrong or unreachable, archiving fails, `pg_wal` grows without limit, and the database stops when the volume fills. Monitor `pg_stat_archiver` on the host, for example:
+
+```sh
+docker compose --env-file /dev/null exec -T postgres sh -c \
+  'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Atc "SELECT failed_count, last_failed_time, last_archived_time FROM pg_stat_archiver"'
+```
+
+Alert when `failed_count` increases, when `last_failed_time` is later than `last_archived_time`, or when `last_archived_time` is older than your recovery point objective. Also watch `pg_wal` size and free disk on the `postgres_data` volume. After recreating `postgres`, confirm `last_archived_time` advances and take the first base backup before closing the release.
+
 ## Monitoring and paging
 
 Add `-f docker-compose.observability.yml` to the normal Compose invocation before any host-specific overrides. Prometheus scrapes the API on the private network at `api:9464`. Nginx denies both `/metrics` and `/api/v1/metrics`. From a host with a loopback preview running, `sh infrastructure/nginx/assert-metrics-denied.sh` verifies both denials and checks that the API health endpoint is available.

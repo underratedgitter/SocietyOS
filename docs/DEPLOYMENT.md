@@ -444,10 +444,19 @@ prunes WAL through WAL-G. Give the PostgreSQL container enough temporary disk
 space for one encrypted dump. Install both entries in the deploy account's
 crontab, with Docker on cron's `PATH` and writable log files. Set the same
 Compose project, ordered files and overlay interpolation variables used for
-deployment. The example schedules one of each per day in the host's timezone.
+deployment. The scripts run Compose with `--env-file /dev/null`, so cron must
+set `BACKUP_S3_URI`, which `docker-compose.prod.yml` requires, and any
+`BACKUP_S3_ENDPOINT`, `BACKUP_S3_REGION` and `BACKUP_S3_PATH_STYLE` values
+used at deployment. Cron does not read your shell profile or the deploy
+environment. The example schedules one of each per day in the host's timezone.
 
 ```cron
 COMPOSE_FILE=docker-compose.prod.yml
+BACKUP_S3_URI=s3://societyos-backups/site-a
+# Only for S3-compatible providers or when the defaults do not fit:
+BACKUP_S3_ENDPOINT=https://s3.example.com
+BACKUP_S3_REGION=us-east-1
+BACKUP_S3_PATH_STYLE=true
 15 2 * * * cd /opt/societyos && /bin/sh infrastructure/scripts/backup-postgres.sh >> /var/log/societyos-logical-backup.log 2>&1
 45 2 * * * cd /opt/societyos && /bin/sh infrastructure/scripts/backup-postgres.sh --base >> /var/log/societyos-base-backup.log 2>&1
 ```
