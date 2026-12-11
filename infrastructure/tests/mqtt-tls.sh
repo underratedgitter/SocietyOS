@@ -3,6 +3,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 
 base=docker-compose.prod.yml
+export BACKUP_S3_URI=s3://societyos-backups/test
 override=docker-compose.mqtt-tls.yml
 config=infrastructure/docker/mosquitto/mosquitto.prod.conf
 project="mqtttls-$$"

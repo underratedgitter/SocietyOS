@@ -193,6 +193,8 @@ jobs:
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Validate compose files
+        env:
+          BACKUP_S3_URI: s3://ci-unused/compose-validation
         run: |
           docker compose -f docker-compose.yml config -q
           docker compose -f docker-compose.prod.yml config -q
@@ -200,9 +202,17 @@ jobs:
       - name: Test production secret wiring
         run: sh infrastructure/tests/production-secrets.sh
       - name: Syntax-check ops scripts
-        run: for script in infrastructure/scripts/*.sh; do sh -n "$script"; done
+        run: |
+          for script in infrastructure/scripts/*.sh; do
+            case "$(head -n 1 "$script")" in
+              '#!/usr/bin/env bash'|'#!/bin/bash') bash -n "$script" ;;
+              *) sh -n "$script" ;;
+            esac
+          done
       - name: Test MQTT credential bootstrap
         run: sh infrastructure/tests/mqtt-credentials.sh
+      - name: Test encrypted backup, PITR and scratch restore
+        run: sh infrastructure/tests/backup-restore.sh
       - name: Build API image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:

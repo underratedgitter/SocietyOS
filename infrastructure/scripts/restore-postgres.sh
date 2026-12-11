@@ -1,58 +1,90 @@
 #!/usr/bin/env sh
 set -eu
 
-# Usage:
-#   CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh backups/societyos-....dump
-#
-# DESTRUCTIVE: drops and recreates objects in the target database. Stop the API
-# first and take a fresh backup before restoring.
+usage() {
+  echo "Usage: $0 [--scratch CONTAINER | --production] <decrypted-dump>" >&2
+  exit 2
+}
 
-if [ "${CONFIRM_RESTORE:-}" != "yes" ]; then
-  echo "Refusing to restore without CONFIRM_RESTORE=yes" >&2
+scratch="societyos-restore-$$"
+production=false
+case "${1:-}" in
+  --scratch) [ "$#" -eq 3 ] || usage; scratch=$2; shift 2 ;;
+  --production)
+    [ "${CONFIRM_RESTORE:-}" = yes ] || { echo 'Production restore requires CONFIRM_RESTORE=yes' >&2; exit 1; }
+    production=true
+    shift
+    ;;
+esac
+# Older runbooks selected the production restore with CONFIRM_RESTORE=yes alone.
+if [ "$production" = false ] && [ "${CONFIRM_RESTORE:-}" = yes ]; then
+  echo 'CONFIRM_RESTORE=yes no longer selects a production restore. Pass --production to restore the live database, or unset CONFIRM_RESTORE for a scratch restore.' >&2
   exit 1
 fi
-if [ "$#" -ne 1 ]; then
-  echo "Usage: CONFIRM_RESTORE=yes sh infrastructure/scripts/restore-postgres.sh <dump-file>" >&2
-  exit 1
-fi
-if [ ! -f "$1" ] && [ "${DRY_RUN:-}" != "true" ] && [ "${DRY_RUN:-}" != "1" ]; then
-  echo "Dump file not found: $1" >&2
-  exit 1
+[ "$#" -eq 1 ] || usage
+if [ "$production" = false ]; then
+  case "$scratch" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) usage ;; esac
 fi
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)"
-cd "$ROOT"
+export COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
+compose() { docker compose --env-file /dev/null --project-directory "$ROOT" "$@"; }
+case "${DRY_RUN:-}" in
+  1|true)
+    if [ "$production" = true ]; then
+      printf '[DRY-RUN] Production database restore. Compose files: %s\n' "$COMPOSE_FILE"
+    else
+      printf '[DRY-RUN] Restore into new scratch container %s. Compose files: %s\n' "$scratch" "$COMPOSE_FILE"
+    fi
+    exit 0
+    ;;
+esac
+[ -s "$1" ] && [ -f "$1" ] || { echo "Missing or empty dump: $1" >&2; exit 1; }
 
-COMPOSE_FILE="${COMPOSE_FILE:-docker-compose.prod.yml}"
-DUMP="$1"
+# $@ is the command prefix that runs pg_restore inside the target container.
+# A truncated or empty-database archive must never reach --clean.
+verify_dump() {
+  if ! toc=$("$@" pg_restore --list < "$dump"); then
+    echo "Not a readable PostgreSQL custom-format dump: $dump" >&2
+    return 1
+  fi
+  if ! printf '%s\n' "$toc" | grep -q ' TABLE '; then
+    echo "Dump contains no tables, so it is empty or truncated: $dump" >&2
+    return 1
+  fi
+}
+dump=$1
 
-if [ "${DRY_RUN:-}" = "true" ] || [ "${DRY_RUN:-}" = "1" ]; then
-  echo "[DRY-RUN] Target dump file: $DUMP"
-  echo "[DRY-RUN] Target database: ${POSTGRES_DB:-<container POSTGRES_DB>} as user ${POSTGRES_USER:-<container POSTGRES_USER>}"
-  echo "[DRY-RUN] Target compose file: $COMPOSE_FILE"
-  echo "[DRY-RUN] Would execute: docker compose -f $COMPOSE_FILE stop api web"
-  echo "[DRY-RUN] Would execute: pg_restore -U ${POSTGRES_USER:-<container POSTGRES_USER>} -d ${POSTGRES_DB:-<container POSTGRES_DB>} --clean --if-exists --no-owner --single-transaction --exit-on-error < $DUMP"
-  echo "[DRY-RUN] Would execute: docker compose -f $COMPOSE_FILE up -d api web"
-  exit 0
+if [ "$production" = true ]; then
+  verify_dump compose exec -T postgres || exit 1
+  compose stop api web
+  if ! compose exec -T postgres sh -ec 'exec pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+    --clean --if-exists --no-owner --single-transaction --exit-on-error' < "$1"; then
+    echo 'Restore failed. The transaction rolled back and api/web remain stopped.' >&2
+    exit 1
+  fi
+  compose up -d api web
+  exit
 fi
 
-# Resolve unset targets from the running service, which owns these settings.
-POSTGRES_USER="${POSTGRES_USER:-$(docker compose -f "$COMPOSE_FILE" exec -T postgres printenv POSTGRES_USER)}"
-POSTGRES_DB="${POSTGRES_DB:-$(docker compose -f "$COMPOSE_FILE" exec -T postgres printenv POSTGRES_DB)}"
-: "${POSTGRES_USER:?Missing PostgreSQL user}" "${POSTGRES_DB:?Missing PostgreSQL database}"
-
-# Writers must be stopped; restoring under a live API interleaves its writes
-# with the restore. A no-op if they are already stopped, so do not mask errors.
-docker compose -f "$COMPOSE_FILE" stop api web
-# One transaction: any error rolls back to the pre-restore state instead of
-# leaving a half-dropped schema behind.
-if ! docker compose -f "$COMPOSE_FILE" exec -T postgres \
-  pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner \
-  --single-transaction --exit-on-error < "$DUMP"; then
-  echo "Restore failed and was rolled back; api and web are left stopped." >&2
-  echo "Fix the cause, then rerun or start them with: docker compose -f $COMPOSE_FILE up -d api web" >&2
-  exit 1
-fi
-docker compose -f "$COMPOSE_FILE" up -d api web
-
-echo "Restore complete. Run the readiness probe and a smoke test before reopening."
+# Only clean up the container returned by this run. A name collision must never
+# attach to or delete an existing database container.
+container=$(compose run -d --no-deps --name "$scratch" backup-restore)
+trap 'docker rm -fv "$container" >/dev/null 2>&1 || true' EXIT
+trap 'exit 1' HUP INT TERM
+for attempt in $(seq 1 60); do
+  # The entrypoint's temporary init server only listens on a Unix socket.
+  if docker exec "$container" pg_isready -h 127.0.0.1 -U restore -d scratch >/dev/null 2>&1; then
+    break
+  fi
+  if [ "$attempt" -eq 60 ]; then
+    echo "Scratch PostgreSQL did not become ready: $scratch" >&2
+    exit 1
+  fi
+  sleep 1
+done
+verify_dump docker exec -i "$container" || exit 1
+docker exec -i "$container" pg_restore -U restore -d scratch \
+  --no-owner --no-privileges --single-transaction --exit-on-error < "$1"
+trap - EXIT
+printf 'Restored into scratch container %s, database scratch\n' "$scratch"
