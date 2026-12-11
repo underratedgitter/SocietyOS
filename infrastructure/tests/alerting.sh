@@ -2,6 +2,9 @@
 set -eu
 cd "$(dirname "$0")/../.."
 
+# docker-compose.prod.yml requires a backup archive prefix; this test never archives.
+export BACKUP_S3_URI=s3://societyos-backups/test
+
 # With no paging configuration, the production preflight must fail closed.
 fixture=$(mktemp -d)
 project="societyos-alert-test-$$"

@@ -2,6 +2,9 @@
 set -eu
 cd "$(dirname "$0")/../.."
 
+# docker-compose.prod.yml requires a backup archive prefix; this test never archives.
+export BACKUP_S3_URI=s3://societyos-backups/test
+
 render() {
   docker compose --env-file /dev/null -f docker-compose.prod.yml "$@" config --no-env-resolution --format json
 }
