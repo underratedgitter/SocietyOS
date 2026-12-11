@@ -32,6 +32,11 @@ export class PlatformAdminInvitesService {
       if (step === null) {
         throw AppException.unauthorized('INVALID_MFA_CODE', 'Enter a fresh code from your authenticator app');
       }
+      // Refuse an address that already has an account before the code is consumed, so a rejected
+      // request never spends (or, on rollback, un-records) a valid code.
+      if (await tx.user.findUnique({ where: { email }, select: { id: true } })) {
+        throw AppException.conflict('EMAIL_IN_USE', 'An account with this email address already exists');
+      }
       const verified = await tx.user.updateMany({
         where: {
           id: actorUserId, isPlatformAdmin: true, mfaEnrollmentId: enrollmentId, mfaRevision: admin.mfaRevision,
@@ -51,9 +56,6 @@ export class PlatformAdminInvitesService {
         update: { ...details, consumedAt: null },
         select: { id: true },
       });
-      if (await tx.user.findUnique({ where: { email }, select: { id: true } })) {
-        throw AppException.conflict('EMAIL_IN_USE', 'An account with this email address already exists');
-      }
       await tx.auditLog.create({
         data: {
           actorUserId, actorRole: 'PLATFORM_ADMIN', action: 'PLATFORM_ADMIN_INVITE_CREATED',
