@@ -16,6 +16,8 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Changed
 
+- Upgrade notes for the Nginx TLS and Alertmanager changes (terminator reconfiguration, HTTP-only
+  terminals, fail-closed paging, preflight overlay) are in `docs/RELEASE.md`.
 - The EMAIL channel of the notification outbox now sends through Resend when
   `EMAIL_PROVIDER=resend` (with `RESEND_API_KEY` and `EMAIL_FROM`). The default `mock`
   provider only logs, as before.

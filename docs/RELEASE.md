@@ -13,7 +13,7 @@ The workflow builds `ghcr.io/<owner>/societyos-api`, `ghcr.io/<owner>/societyos-
 
 ## Deploy and roll back by digest
 
-Keep the two digests and their release tag in the deployment record. In a host-specific Compose override that is applied last, supply the two full references from the release job. The placeholders below each stand for a 64-character digest.
+Keep the two digests and their release tag in the deployment record. In the host override `/etc/societyos/compose.digest.yml`, applied last, supply the two full references from the release job. The placeholders below each stand for a 64-character digest.
 
 ```yaml
 services:
@@ -25,7 +25,12 @@ services:
     build: !reset null
 ```
 
-Follow the [deployment guide](DEPLOYMENT.md) for secrets and host setup. Add the host override last to the existing Compose file list and keep the production project name. Authenticate the deployment host for read access if the packages are private. Pull both images with `docker compose … pull api web`, then reconcile the existing stack with `docker compose … up -d --no-build --wait`. Verify the published health endpoint and the access flow before closing the release.
+Follow the [deployment guide](DEPLOYMENT.md#3-deploy-by-digest) for host setup
+and preflight. Authenticate the deployment host for read access if the packages
+are private. Use the [production alias](RUNBOOK.md) to pull both images with
+`sos pull api web` and reconcile the stack with `sos up -d --no-build --wait`.
+Verify the public HTTPS health endpoint and the access flow before closing the
+release.
 
 To roll back, restore the previous release's pair of digest references, pull both, and reconcile with the same command. The API applies database migrations at startup. Check schema compatibility with the previous API before changing the image pair. For a schema-incompatible rollback, follow the database recovery procedure in the [operations runbook](RUNBOOK.md).
 
@@ -48,30 +53,94 @@ Alert when `failed_count` increases, when `last_failed_time` is later than `last
 
 ## Monitoring and paging
 
-Add `-f docker-compose.observability.yml` to the normal Compose invocation before any host-specific overrides. Prometheus scrapes the API on the private network at `api:9464`. Nginx denies both `/metrics` and `/api/v1/metrics`. From a host with a loopback preview running, `sh infrastructure/nginx/assert-metrics-denied.sh` verifies both denials and checks that the API health endpoint is available.
+The production alias applies `docker-compose.observability.yml` before the
+host digest override. Prometheus scrapes the API at `api:9464` on the private
+network. Nginx denies both `/metrics` and `/api/v1/metrics`.
 
-For remote triage, use an SSH tunnel to the host's loopback interfaces. Prometheus uses port 62900, Alertmanager uses 62903, and Grafana uses 62300. Grafana provisions the SocietyOS Operations dashboard and a Prometheus datasource. Change the Grafana administrator password at first login; keep all three ports loopback-bound.
+For remote triage, use an SSH tunnel to the host's loopback interfaces.
+Prometheus uses port 62900, Alertmanager uses 62903, and Grafana uses 62300.
+Grafana provisions the SocietyOS Operations dashboard and a Prometheus
+datasource. Change the Grafana administrator password at first login.
 
-The [alert rules](../infrastructure/observability/alerts.yml) monitor API and PostgreSQL availability, API errors and latency, gate failures, MQTT connectivity, the notification outbox, Redis degradation, and Alertmanager availability. Set `OBS_ALERTMANAGER_CONFIG` to the absolute path of a private, container-readable Alertmanager configuration outside Git before relying on outbound pages. The bundled configuration gives operators local alert visibility. In the private config, keep the local receiver and route critical alerts to the on-call integration. For example:
+The [alert rules](../infrastructure/observability/alerts.yml) monitor API and
+database availability, errors and latency, gate failures, MQTT, the notification
+outbox, Redis and Alertmanager. Warnings are visible in Alertmanager, and the
+`on-call` receiver posts critical alerts as Alertmanager JSON to the URL in
+the `alertmanager_webhook_url` Docker secret. Use a PagerDuty,
+Opsgenie or Slack integration that accepts Alertmanager webhook payloads, or
+point the secret at a compatible relay that translates the payload to the
+provider's native format. The webhook URL must use HTTPS; the preflight rejects `http://`.
+
+For optional email delivery alongside the webhook, set
+`ALERTMANAGER_EMAIL_CONFIG_FILE` to a private YAML file containing an
+Alertmanager `email_configs` list. For example:
 
 ```yaml
-route:
-  receiver: local
-  group_by: [alertname]
-  group_wait: 30s
-  group_interval: 5m
-  repeat_interval: 4h
-  routes:
-    - receiver: on-call
-      matchers: ['severity="critical"']
-receivers:
-  - name: local
-  - name: on-call
-    pagerduty_configs:
-      - routing_key: "<integration key from the on-call service>"
-        send_resolved: true
+- to: on-call@example.com
+  from: societyos@example.com
+  smarthost: smtp.example.com:587
+  auth_username: societyos@example.com
+  auth_password: "<password from the secret manager>"
+  require_tls: true
+  send_resolved: true
 ```
 
-Validate the private configuration with `amtool check-config` and recreate Alertmanager with the override in place. Verify that a test page reaches the designated on-call recipient in an approved exercise. Monitoring runs on the same host as the stack. Host loss, disk usage, and backup freshness require separate host or external monitoring.
+Keep both files outside Git with mode `600` and owner `65534:65534` on a
+rootful Linux host. Migrate from `OBS_ALERTMANAGER_CONFIG` by moving the
+destination to the webhook secret and any SMTP settings to the optional
+email secret. Run the [production preflight](DEPLOYMENT.md#3-deploy-by-digest)
+after changing settings, then run
+`sos up -d --no-deps --force-recreate --wait alertmanager` to remount them.
 
-In the local rehearsal, stopping the preview API sent `SocietyOSApiDown` to Alertmanager. A separate critical alert reached a mock webhook on an isolated Docker network. Delivery to the production on-call integration still needs to be verified.
+During an approved paging drill, run `sh infrastructure/scripts/alert-test-fire.sh`
+on the host. The script submits a critical alert that expires after three
+minutes. After the 30-second group wait, have the on-call recipient acknowledge
+the drill ID through the configured channel. The script reports Alertmanager's
+acceptance of the alert. Record the recipient's acknowledgment separately.
+Monitoring runs on the same host as the stack. Host loss, disk usage, and
+backup freshness require separate host or external monitoring.
+
+## Upgrade notes: Nginx terminates TLS
+
+Read these before recreating Nginx on an existing deployment. Each item is a
+change in behaviour, not an opt-in.
+
+**Reconfigure any TLS terminator, tunnel or load balancer first.** Nginx now
+serves HTTPS on 443 with its own certificate and answers every HTTP request on
+80 with a 308 redirect to `https://$NGINX_PUBLIC_HOST`. It publishes
+`0.0.0.0:80` and `0.0.0.0:443` by default (it used to publish
+`127.0.0.1:80`), and it no longer trusts `X-Forwarded-For` or
+`X-Forwarded-Proto` from an upstream proxy (`set_real_ip_from` and the
+forwarded-protocol map are gone). If a terminator still forwards plain HTTP to
+Nginx:
+
+- the terminator and Nginx loop on the 308 redirect and clients never load the page;
+- a terminator on the same host cannot bind 80 or 443 while Docker holds them;
+- Nginx sees the terminator's address for every request, so all users share one
+  per-IP rate limit and the API logs the terminator as the client.
+
+Follow [Migrate from a terminator-fronted deployment](DEPLOYMENT.md#migrate-from-a-terminator-fronted-deployment)
+before you deploy. There is no proxy mode.
+
+**HTTP-only terminals stop delivering.** `NGINX_HTTP_DEVICE_PUSH` defaults to
+`off`, so `/iclock/` (ZKTeco ADMS) and `/api/v1/device-api/push/` are
+redirected with the rest of HTTP traffic, and terminals that cannot use TLS do
+not follow the redirect. Their events are lost until you move them to HTTPS or
+export `NGINX_HTTP_DEVICE_PUSH=on` and recreate Nginx (see
+[HTTP-only terminals](DEPLOYMENT.md#http-only-terminals) for the exposure). The
+value must be exactly `on` or `off`; any other value stops Nginx at startup
+and the container restarts in a loop. The production preflight rejects it.
+
+**Alertmanager fails closed.** It starts only when the `alertmanager_webhook_url`
+secret holds a single `https://` URL, and it exits at startup otherwise, so the
+alerting path never silently drops pages. `OBS_ALERTMANAGER_CONFIG` is no
+longer read; see [Monitoring and paging](#monitoring-and-paging) for the
+migration. Create the secret file before you recreate the stack.
+
+**The preflight always loads the observability overlay.**
+`infrastructure/tests/production-secrets.sh` now combines
+`docker-compose.prod.yml` with `docker-compose.observability.yml` and checks
+the Alertmanager secret wiring, whether or not you ran observability before.
+Hosts without the overlay need the webhook secret file for the preflight to
+pass, and the production alias must include the overlay (see the
+[runbook](RUNBOOK.md)).
