@@ -9,7 +9,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "mqtt": "^5.16.1"
+    "mqtt": "^5.17.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

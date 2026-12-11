@@ -12,6 +12,7 @@ import { getEnv } from '../config';
 import { ACCESS_COOKIE, REFRESH_COOKIE } from './auth.constants';
 import { setAuthCookies } from './cookie.helper';
 import { readMfaChallenge } from './mfa-challenge';
+import { publicIpRateLimit } from '../registration/registration.service';
 
 export class LoginDto {
   @IsEmail()
@@ -60,6 +61,17 @@ export class ChangePasswordDto {
   newPassword!: string;
 }
 
+export class SetPasswordDto {
+  @IsString()
+  @MaxLength(200)
+  token!: string;
+
+  @IsString()
+  @MinLength(12)
+  @MaxLength(128)
+  newPassword!: string;
+}
+
 @ApiTags('auth')
 @Controller('auth')
 export class AuthController {
@@ -89,18 +101,25 @@ export class AuthController {
     const relaxed = isLoopback && !getEnv().isProduction;
     const ipLimitCount = relaxed ? 1000 : 20;
 
-    const [ipLimit, accountLimit] = await Promise.all([
+    // Five tries per address and account lock that address out, not the account, so an attacker
+    // cannot lock the real user out. Attempts spread over many addresses are bounded by the
+    // account-wide ceiling, which only counts attempts the per-address limits let through.
+    const pairKey = `auth:login:account-ip:${email}:${ip}`;
+    const accountKey = `auth:login:account:${email}`;
+    const [ipLimit, pairLimit] = await Promise.all([
       this.rateLimit.hit(`auth:login:ip:${ip}`, ipLimitCount, 15 * 60, { failClosed: true }),
-      this.rateLimit.hit(`auth:login:account:${email}`, 5, 15 * 60, { failClosed: true }),
+      this.rateLimit.hit(pairKey, 5, 15 * 60, { failClosed: true }),
     ]);
-    if (!ipLimit.allowed || !accountLimit.allowed) {
+    if (!ipLimit.allowed || !pairLimit.allowed) {
       throw AppException.tooMany('Too many sign-in attempts. Try again later.');
     }
+    const accountLimit = await this.rateLimit.hit(accountKey, 20, 15 * 60, { failClosed: true });
+    if (!accountLimit.allowed) throw AppException.tooMany('Too many sign-in attempts. Try again later.');
     const result = await this.auth.login(email, dto.password, req.headers['user-agent']);
     if (this.rateLimit) {
       await Promise.all([
         typeof this.rateLimit.reset === 'function'
-          ? this.rateLimit.reset(`auth:login:account:${email}`)
+          ? Promise.all([this.rateLimit.reset(accountKey), this.rateLimit.reset(pairKey)])
           : Promise.resolve(),
         typeof this.rateLimit.decrement === 'function'
           ? this.rateLimit.decrement(`auth:login:ip:${ip}`)
@@ -109,6 +128,17 @@ export class AuthController {
     }
     if ('mfaRequired' in result) return result;
     return this.sessionResponse(req, res, result);
+  }
+
+  /** Public: the invite token is the credential. */
+  @Post('set-password')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async setPassword(@Body() dto: SetPasswordDto, @Req() req: AuthedRequest) {
+    const ip = req.ip || 'unknown';
+    const limit = await this.rateLimit.hit(`auth:set-password:ip:${ip}`, publicIpRateLimit(ip, 10, 500), 15 * 60, { failClosed: true });
+    if (!limit.allowed) throw AppException.tooMany();
+    return this.auth.setPasswordWithToken(dto.token, dto.newPassword);
   }
 
   @Post('mfa/verify')
@@ -201,6 +231,9 @@ export class AuthController {
     @Req() req: AuthedRequest,
     @Res({ passthrough: true }) res: Response,
   ) {
+    // Bounds current-password guessing by anyone holding a stolen session.
+    const limit = await this.rateLimit.hit(`auth:change-password:user:${user.sub}`, 5, 15 * 60, { failClosed: true });
+    if (!limit.allowed) throw AppException.tooMany('Too many password change attempts. Try again later.');
     const result = await this.auth.changePassword(
       user.sub, dto.currentPassword, dto.newPassword, req.authMfaEnrollmentId,
     );

@@ -141,6 +141,7 @@ describe('Registration & Relatives Service Modules', () => {
       notification: {
         create: jest.fn().mockResolvedValue({ id: 'notif-1' }),
       },
+      auditLog: { create: jest.fn().mockResolvedValue({ id: 'audit-1' }) },
       $transaction: jest.fn(async (cb: any) => cb(mockPrisma)),
     };
 
@@ -202,6 +203,22 @@ describe('Registration & Relatives Service Modules', () => {
   });
 
   describe('User Registration (Public self signup)', () => {
+    it('records and reports FAMILY when a flat is requested without a relationship', async () => {
+      const result = await registrationService.registerUser({
+        name: 'Meera Patel',
+        email: 'meera@example.com',
+        password: 'Password#2026',
+        societyId: SOCIETY_ID,
+        flatId: FLAT_ID,
+        privacyNoticeVersion: PRIVACY_NOTICE_VERSION,
+      });
+
+      expect(mockPrisma.societyMembership.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ requestedFlatId: FLAT_ID, requestedRelationship: 'FAMILY' }),
+      });
+      expect(result.flat?.relationship).toBe('FAMILY');
+    });
+
     it('successfully registers a new resident user with membership pending administrator approval', async () => {
       const result = await registrationService.registerUser({
         name: 'Sunil Patel',
@@ -224,6 +241,8 @@ describe('Registration & Relatives Service Modules', () => {
         data: expect.objectContaining({
           role: 'RESIDENT',
           status: 'PENDING_APPROVAL',
+          requestedFlatId: FLAT_ID,
+          requestedRelationship: 'OWNER',
         }),
       });
       expect(mockPrisma.privacyAcknowledgement.create).toHaveBeenCalledWith({
@@ -485,6 +504,7 @@ describe('Registration & Relatives Service Modules', () => {
         notifyPassApproved: jest.fn().mockResolvedValue(undefined),
         notifyPassRevoked: jest.fn().mockResolvedValue(undefined),
       };
+      // eslint-disable-next-line @typescript-eslint/no-require-imports -- loaded lazily so the mocks above are in place first
       const { VisitorPassesService } = require('../src/visitors/visitor-passes.service');
       const passesService = new VisitorPassesService(
         mockPrisma,
@@ -836,6 +856,76 @@ describe('Registration & Relatives Service Modules', () => {
       expect(mockPrisma.visitorPass.create).toHaveBeenCalledTimes(2);
     });
 
+    it('audits relative registration with the issued pass, in the same transaction', async () => {
+      let auditedInTransaction = false;
+      let inTransaction = false;
+      mockPrisma.$transaction.mockImplementation(async (cb: (tx: unknown) => Promise<unknown>) => {
+        inTransaction = true;
+        try { return await cb(mockPrisma); } finally { inTransaction = false; }
+      });
+      mockPrisma.auditLog.create.mockImplementation(async () => {
+        auditedInTransaction = inTransaction;
+        return { id: 'audit-1' };
+      });
+
+      await relativesService.registerRelative(USER_ID, FLAT_ID, { name: 'Kavita Patel', relation: 'Sister' });
+
+      expect(auditedInTransaction).toBe(true);
+      expect(mockPrisma.auditLog.create).toHaveBeenCalledWith({
+        data: {
+          societyId: SOCIETY_ID,
+          actorUserId: USER_ID,
+          actorRole: 'RESIDENT',
+          action: 'RELATIVE_REGISTERED',
+          entityType: 'Visitor',
+          entityId: VISITOR_ID,
+          meta: { flatId: FLAT_ID, passId: 'pass-uuid-1' },
+        },
+      });
+    });
+
+    it('does not audit a relative registration that was rejected', async () => {
+      mockPrisma.visitorPass.count.mockResolvedValueOnce(20);
+      await expect(
+        relativesService.registerRelative(USER_ID, FLAT_ID, { name: 'Late Cousin', relation: 'Cousin' }),
+      ).rejects.toMatchObject({ code: 'INVITATION_LIMIT' });
+      expect(mockPrisma.auditLog.create).not.toHaveBeenCalled();
+    });
+
+    it('audits a quick pass as a created visitor pass', async () => {
+      await relativesService.issueQuickPass(USER_ID, FLAT_ID, VISITOR_ID, { validHours: 4, maxUses: 1 });
+
+      expect(mockPrisma.auditLog.create).toHaveBeenCalledWith({
+        data: {
+          societyId: SOCIETY_ID,
+          actorUserId: USER_ID,
+          actorRole: 'RESIDENT',
+          action: 'VISITOR_PASS_CREATED',
+          entityType: 'VisitorPass',
+          entityId: 'pass-uuid-1',
+          meta: { flatId: FLAT_ID, category: 'RELATIVE', requiresApproval: false },
+        },
+      });
+    });
+
+    it('audits removing a relative with the number of passes revoked', async () => {
+      mockPrisma.visitorPass.updateMany.mockResolvedValueOnce({ count: 2 }).mockResolvedValueOnce({ count: 3 });
+
+      await relativesService.deleteRelative(USER_ID, FLAT_ID, VISITOR_ID);
+
+      expect(mockPrisma.auditLog.create).toHaveBeenCalledWith({
+        data: {
+          societyId: SOCIETY_ID,
+          actorUserId: USER_ID,
+          actorRole: 'RESIDENT',
+          action: 'RELATIVE_REMOVED',
+          entityType: 'Visitor',
+          entityId: VISITOR_ID,
+          meta: { flatId: FLAT_ID, revokedPasses: 2 },
+        },
+      });
+    });
+
     it('rejects relative registration with duplicate name and relation for same flat', async () => {
       mockPrisma.visitor.findFirst.mockResolvedValueOnce({ id: 'existing-rel' });
 
@@ -1033,15 +1123,12 @@ describe('Registration & Relatives Service Modules', () => {
 
   describe('Mobile Client Bearer Token Delivery (AuthController & RegistrationController)', () => {
     let authController: any;
-    let regController: any;
     let mockResponse: any;
 
     beforeEach(async () => {
       const { AuthController } = await import('../src/auth/auth.controller');
-      const { RegistrationController } = await import('../src/registration/registration.controller');
 
       authController = new AuthController(mockAuthService, mockRateLimit);
-      regController = new RegistrationController(registrationService, mockRateLimit);
       mockResponse = {
         cookie: jest.fn(),
         clearCookie: jest.fn(),

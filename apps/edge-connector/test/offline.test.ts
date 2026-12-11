@@ -138,6 +138,17 @@ test('emergency holds every configured exit even with no cache or link, survives
   assert.deepEqual(f.motions.slice(4), [`${exit} RELEASE_HOLD`, `${exit2} RELEASE_HOLD`]);
 });
 
+test('a reset still releases an emergency hold whose first journal write failed', async (t) => {
+  const f = fixture(t);
+  f.reachable(false);
+  t.mock.method(f.journal, 'recordEmergency', () => { throw new Error('disk full'); }, { times: 1 });
+  await f.controller.emergency(true);
+  assert.deepEqual(f.motions, [`${exit} HOLD_OPEN`, `${exit2} HOLD_OPEN`]);
+  await f.controller.emergency(false);
+  assert.deepEqual(f.motions.slice(2), [`${exit} RELEASE_HOLD`, `${exit2} RELEASE_HOLD`]);
+  assert.equal(f.journal.emergencyHeld(), false);
+});
+
 test('a durable journal reserves use before opening, including across credentials, restart and concurrent requests', async (t) => {
   const f = fixture(t);
   await f.disconnect();

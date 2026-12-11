@@ -10,7 +10,7 @@ describe('Concurrency & Scale Stress Suite (Stage 10)', () => {
     const maxUses = 1;
 
     // Atomic simulation of PostgreSQL row-level lock (SELECT FOR UPDATE / UPDATE ... WHERE usedCount < maxUses)
-    const atomicRedeem = async (requestId: string): Promise<{ decision: 'AUTHORIZED' | 'DENIED'; reason: string }> => {
+    const atomicRedeem = async (_requestId: string): Promise<{ decision: 'AUTHORIZED' | 'DENIED'; reason: string }> => {
       // Simulate realistic DB query latency
       await new Promise((resolve) => setTimeout(resolve, Math.random() * 5 + 1));
 
@@ -220,7 +220,7 @@ describe('Concurrency & Scale Stress Suite (Stage 10)', () => {
           await new Promise((r) => setTimeout(r, Math.random() * 3 + 1));
           return invoiceState.id === where.id ? { ...invoiceState } : null;
         }),
-        update: jest.fn().mockImplementation(async ({ where, data }) => {
+        update: jest.fn().mockImplementation(async ({ data }) => {
           invoiceState = {
             ...invoiceState,
             ...data,

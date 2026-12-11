@@ -1,6 +1,7 @@
 import { passQrUrl } from '../src/notifications/notifications.service';
 import { Logger } from '@nestjs/common';
 import { SmsDispatcherService } from '../src/notifications/sms-dispatcher.service';
+import { EmailDispatcherService } from '../src/notifications/email-dispatcher.service';
 import { MOCK_STORE_LIMIT, maskToken } from '../src/notifications/redaction';
 import { WhatsappDispatcherService } from '../src/notifications/whatsapp-dispatcher.service';
 import { PushDispatcherService } from '../src/notifications/push-dispatcher.service';
@@ -286,7 +287,7 @@ describe('Notifications Subsystem Suite (SMS, WhatsApp, Push & Outbox Dispatcher
       sms = new SmsDispatcherService();
       whatsapp = new WhatsappDispatcherService();
       push = new PushDispatcherService(mockPrisma);
-      notifications = new NotificationsService(mockPrisma, sms, whatsapp, push);
+      notifications = new NotificationsService(mockPrisma, sms, whatsapp, push, new EmailDispatcherService());
     });
 
     test.each(['created', 'approved'] as const)(
@@ -483,6 +484,108 @@ describe('Notifications Subsystem Suite (SMS, WhatsApp, Push & Outbox Dispatcher
           }),
         }),
       );
+    });
+  });
+
+  describe('NotificationsService outbox isolation', () => {
+    let mockPrisma: any;
+    let sms: SmsDispatcherService;
+    let push: PushDispatcherService;
+    let notifications: NotificationsService;
+    let rows: any[];
+
+    const row = (id: string, channel: string, attempts = 0) => ({
+      id, channel, template: 'TEST', payload: { phone: '+919876500000' }, attempts, userId: 'user-1',
+    });
+    const hang = () => new Promise<never>(() => undefined);
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      rows = [];
+      mockPrisma = {
+        notification: {
+          findMany: jest.fn().mockImplementation(async ({ where }: any) =>
+            rows.filter((r) => !where.channel?.in || where.channel.in.includes(r.channel))),
+          updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        user: { findUnique: jest.fn().mockResolvedValue({ phone: '+919876500000' }) },
+        pushDeviceToken: { findMany: jest.fn().mockResolvedValue([]) },
+      };
+      sms = new SmsDispatcherService();
+      push = new PushDispatcherService(mockPrisma);
+      notifications = new NotificationsService(mockPrisma, sms, new WhatsappDispatcherService(), push, new EmailDispatcherService());
+      jest.spyOn(push, 'sendToUser').mockResolvedValue({ sentCount: 1, failedCount: 0 } as never);
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+      jest.restoreAllMocks();
+    });
+
+    const updateFor = (id: string) =>
+      mockPrisma.notification.update.mock.calls.map(([arg]: any[]) => arg).find((arg: any) => arg.where.id === id);
+
+    test('a hanging SMS provider does not hold back push delivery', async () => {
+      rows = [row('sms-1', 'SMS'), row('push-1', 'PUSH')];
+      jest.spyOn(sms, 'sendSms').mockImplementation(hang);
+
+      const drain = notifications.drain();
+      await jest.advanceTimersByTimeAsync(0);
+
+      expect(updateFor('push-1')?.data).toMatchObject({ status: 'SENT' });
+      expect(updateFor('sms-1')).toBeUndefined();
+
+      await jest.advanceTimersByTimeAsync(8000);
+      await drain;
+      expect(updateFor('sms-1')?.data).toMatchObject({
+        status: 'PENDING',
+        lastError: expect.stringContaining('timed out'),
+      });
+    });
+
+    test('a later drain still delivers other channels while one channel is stuck', async () => {
+      rows = [row('sms-1', 'SMS')];
+      jest.spyOn(sms, 'sendSms').mockImplementation(hang);
+      const stuck = notifications.drain();
+      await jest.advanceTimersByTimeAsync(5000);
+
+      rows = [row('sms-1', 'SMS'), row('push-1', 'PUSH')];
+      const second = notifications.drain();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(updateFor('push-1')?.data).toMatchObject({ status: 'SENT' });
+      // The stuck SMS row is not claimed twice.
+      expect(mockPrisma.notification.updateMany.mock.calls.filter(([arg]: any[]) => arg.where.id === 'sms-1')).toHaveLength(1);
+
+      await jest.advanceTimersByTimeAsync(8000);
+      await Promise.all([stuck, second]);
+    });
+
+    test('delivers at most four notifications per channel at once, in creation order', async () => {
+      rows = Array.from({ length: 6 }, (_, i) => row(`sms-${i}`, 'SMS'));
+      const send = jest.spyOn(sms, 'sendSms').mockImplementation(hang);
+
+      const drain = notifications.drain();
+      await jest.advanceTimersByTimeAsync(0);
+      expect(send).toHaveBeenCalledTimes(4);
+      expect(mockPrisma.notification.updateMany.mock.calls.map(([arg]: any[]) => arg.where.id))
+        .toEqual(['sms-0', 'sms-1', 'sms-2', 'sms-3']);
+
+      await jest.advanceTimersByTimeAsync(8000);
+      expect(send).toHaveBeenCalledTimes(6);
+      await jest.advanceTimersByTimeAsync(8000);
+      await drain;
+      expect(updateFor('sms-5')?.data).toMatchObject({ status: 'PENDING' });
+    });
+
+    test('a timed-out delivery follows the normal retry and permanent-failure rules', async () => {
+      rows = [row('sms-last', 'SMS', 4)];
+      jest.spyOn(sms, 'sendSms').mockImplementation(hang);
+
+      const drain = notifications.drain();
+      await jest.advanceTimersByTimeAsync(8000);
+      await drain;
+      expect(updateFor('sms-last')?.data).toMatchObject({ status: 'FAILED', nextAttemptAt: null });
     });
   });
 

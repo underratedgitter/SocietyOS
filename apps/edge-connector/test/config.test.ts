@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { describe, it } from 'node:test';
 import { parseConfig } from '../src/config';
 import { ConfigError } from '../src/types';
-import { assertReadOnlySelect, rewritePlaceholders } from '../src/sql-guard';
+import { assertCursorOrderBy, assertReadOnlySelect, rewritePlaceholders } from '../src/sql-guard';
 
 const env = { TOK: 'secret-token', DB: 'Server=h;Password=p4ssw0rd' };
 
@@ -126,6 +126,30 @@ describe('assertReadOnlySelect', () => {
   it('rejects comments, stacked statements and writes', () => {
     for (const q of ['SELECT 1 -- x', 'SELECT 1 /* x */', 'SELECT 1; SELECT 2', 'EXEC xp_cmdshell', 'SELECT 1 FROM t FOR UPDATE; ', "SELECT 'a"]) {
       assert.throws(() => assertReadOnlySelect(q), ConfigError, q);
+    }
+  });
+});
+
+describe('assertCursorOrderBy', () => {
+  it('accepts the cursor column first, ascending, in the common SQL dialect spellings', () => {
+    for (const q of [
+      'SELECT id FROM t ORDER BY id',
+      'select id from t order by t.id asc limit @limit',
+      'SELECT TOP (@limit) id FROM t ORDER BY [id] ASC',
+      'SELECT id FROM t ORDER BY id ASC OFFSET 0 ROWS FETCH NEXT @limit ROWS ONLY',
+      'SELECT id FROM (SELECT id FROM x ORDER BY id DESC) a ORDER BY id',
+    ]) {
+      assert.doesNotThrow(() => assertCursorOrderBy(q, 'id'), q);
+    }
+  });
+  it('rejects descending order and a cursor that is not the first ordering key', () => {
+    for (const q of ['SELECT id FROM t ORDER BY id DESC', 'SELECT id FROM t ORDER BY name, id', 'SELECT id FROM t', 'SELECT id FROM t ORDER BY id -- x']) {
+      assert.throws(() => assertCursorOrderBy(q, 'id'), ConfigError, q);
+    }
+  });
+  it('does not mistake the tail of a column name for LIMIT, OFFSET or FETCH', () => {
+    for (const column of ['ts_offset', 'log_fetch', 'event_limit']) {
+      assert.doesNotThrow(() => assertCursorOrderBy(`SELECT ${column} FROM t ORDER BY ${column} ASC`, column), column);
     }
   });
 });

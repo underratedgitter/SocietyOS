@@ -19,6 +19,7 @@ import {
   Settings2,
   Shield,
   Ticket,
+  Upload,
   Users,
   Wrench,
   X,
@@ -30,6 +31,7 @@ import {
   AdminInvoicesManager,
 } from '@/components/community-tabs';
 import { apiRequest } from '@/lib/api';
+import { fetchAllPages } from '@/lib/pagination';
 import { fetchAllPasses } from '@/lib/passes';
 import type {
   AccessEvent,
@@ -80,6 +82,7 @@ import {
 } from '@/components/admin/forms';
 import { SocietySettings } from '@/components/admin/settings';
 import { BiometricIdentities } from '@/components/admin/biometric-ids';
+import { OnboardingImport } from '@/components/admin/onboarding-import';
 
 import { Polls } from '@/components/polls';
 import { Expenses } from '@/components/expenses';
@@ -96,6 +99,7 @@ const NAV: NavItem[] = [
   { id: 'residents', label: 'Residents', icon: Users },
   { id: 'staff', label: 'Security team', icon: Shield },
   { id: 'buildings', label: 'Buildings & flats', icon: Building2 },
+  { id: 'import', label: 'Import', icon: Upload },
   { id: 'devices', label: 'Gates & devices', icon: Cpu },
   { id: 'logs', label: 'Access log', icon: ScrollText },
   { id: 'settings', label: 'Settings', icon: Settings2 },
@@ -205,7 +209,7 @@ function AdminWorkspace() {
     Promise.all([
       apiRequest<Overview>(`${base}/overview`),
       fetchAllPasses(societyId),
-      apiRequest<Resident[]>(`${base}/residents`),
+      fetchAllPages<Resident>(`${base}/residents`),
       apiRequest<StaffMember[]>(`${base}/staff`),
       apiRequest<Building[]>(`${base}/buildings`),
       apiRequest<AccessPoint[]>(`${base}/access-points`),
@@ -310,6 +314,42 @@ function AdminWorkspace() {
     }
   }
 
+  async function approveRegistration(userId: string, name: string) {
+    if (!window.confirm(`Approve ${name}'s registration? They will be linked to their requested flat and can issue visitor passes.`)) return;
+    setBusyKey(`registration:${userId}`);
+    setActionError('');
+    try {
+      await apiRequest(`/api/v1/societies/${societyId}/residents/${userId}/approve`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      notify('Registration approved');
+      reload();
+    } catch (caught) {
+      setActionError(errorMessage(caught));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function rejectRegistration(userId: string, name: string) {
+    if (!window.confirm(`Reject ${name}'s registration? Their account stays but they cannot enter or use the society workspace.`)) return;
+    setBusyKey(`registration:${userId}`);
+    setActionError('');
+    try {
+      await apiRequest(`/api/v1/societies/${societyId}/residents/${userId}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ reason: 'Rejected from admin console' }),
+      });
+      notify('Registration rejected');
+      reload();
+    } catch (caught) {
+      setActionError(errorMessage(caught));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
   async function toggleDevice(device: Device) {
     const disable = device.status === 'ACTIVE';
     if (disable && !window.confirm(`Disable ${device.name}? Pending gate commands are expired and the controller can no longer authenticate.`)) {
@@ -401,7 +441,9 @@ function AdminWorkspace() {
                             ? 'Schedule polls and review results.'
                             : tab === 'expenses'
                               ? 'Record expenses and review monthly finances.'
-                              : tab === 'residents'
+                              : tab === 'import'
+                                ? 'Add buildings, flats and residents from a spreadsheet.'
+                                : tab === 'residents'
                                 ? 'The people who call this society home, and the flats they are linked to.'
                                 : tab === 'staff'
                                   ? 'Administrators and guards who can operate the gates.'
@@ -502,12 +544,16 @@ function AdminWorkspace() {
           <Polls key={societyId} societyId={societyId} buildings={data.buildings} />
         ) : tab === 'expenses' && activeSociety ? (
           <Expenses key={societyId} societyId={societyId} timezone={timezone} admin />
+        ) : tab === 'import' && societyId ? (
+          <OnboardingImport key={societyId} societyId={societyId} onImported={reload} />
         ) : tab === 'residents' ? (
           <>
             <ResidentsTab
               residents={data.residents}
               busyKey={busyKey}
               onRemove={removeMember}
+              onApprove={approveRegistration}
+              onReject={rejectRegistration}
               onAdd={() => setCreateModal('resident')}
             />
             <BiometricIdentities societyId={societyId} residents={data.residents} />
@@ -676,8 +722,9 @@ function OverviewTab({
       <div className="stat-rail">
         <Stat label="Active passes" value={counts.activePasses} note="usable right now" />
         <Stat label="Awaiting approval" value={counts.pendingPasses} note="resident or admin action" />
-        <Stat label="Residents" value={counts.residents} note={`${counts.flats} flats in ${counts.buildings} buildings`} />
-        <Stat label="Gates online" value={`${counts.onlineDevices}/${counts.devices}`} note="heartbeat within 2 min" />
+                    <Stat label="Residents" value={counts.residents} note={`${counts.flats} flats in ${counts.buildings} buildings`} />
+            <Stat label="Pending residents" value={counts.pendingResidents} note="self-registration review" />
+            <Stat label="Gates online" value={`${counts.onlineDevices}/${counts.devices}`} note="heartbeat within 2 min" />
         <Stat label="Denied · 24h" value={counts.deniedToday} note={`${counts.allowedToday} allowed`} />
       </div>
 
@@ -863,11 +910,15 @@ function ResidentsTab({
   residents,
   busyKey,
   onRemove,
+  onApprove,
+  onReject,
   onAdd,
 }: {
   residents: Resident[];
   busyKey: string | null;
   onRemove: (userId: string, flatId: string, name: string, label: string) => void;
+  onApprove: (userId: string, name: string) => void;
+  onReject: (userId: string, name: string) => void;
   onAdd: () => void;
 }) {
   return (
@@ -916,11 +967,53 @@ function ResidentsTab({
                           </div>
                         ))}
                       </div>
+                    ) : resident.requestedFlat ? (
+                      <span className="small">
+                        Requested {resident.requestedFlat.building} · {resident.requestedFlat.flatNumber}
+                        {resident.requestedRelationship ? ` as ${titleCase(resident.requestedRelationship)}` : ''}
+                      </span>
                     ) : (
                       <span className="small muted">No active flat</span>
                     )}
                   </td>
-                  <td><Badge tone={resident.status === 'ACTIVE' ? 'active' : resident.status === 'INVITED' ? 'pending' : 'disabled'}>{titleCase(resident.status)}</Badge></td>
+                  <td>
+                    <Badge
+                      tone={
+                        resident.status === 'ACTIVE'
+                          ? 'active'
+                          : resident.status === 'INVITED' || resident.status === 'PENDING_APPROVAL'
+                            ? 'pending'
+                            : 'disabled'
+                      }
+                    >
+                      {resident.status === 'PENDING_APPROVAL' ? 'Awaiting approval' : titleCase(resident.status)}
+                    </Badge>
+                    {resident.status === 'PENDING_APPROVAL' ? (
+                      <div className="stack" style={{ gap: 4, marginTop: 6 }}>
+                        <button
+                          className="btn btn-primary btn-small"
+                          type="button"
+                          disabled={busyKey === `registration:${resident.userId}` || !resident.requestedFlat}
+                          title={
+                            resident.requestedFlat
+                              ? `Approve and link to ${resident.requestedFlat.building} · ${resident.requestedFlat.flatNumber}`
+                              : 'No flat requested. Use Add resident to assign this person to a flat.'
+                          }
+                          onClick={() => onApprove(resident.userId, resident.name)}
+                        >
+                          Approve
+                        </button>
+                        <button
+                          className="btn btn-ghost btn-small"
+                          type="button"
+                          disabled={busyKey === `registration:${resident.userId}`}
+                          onClick={() => onReject(resident.userId, resident.name)}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    ) : null}
+                  </td>
                 </tr>
               ))}
             </tbody>

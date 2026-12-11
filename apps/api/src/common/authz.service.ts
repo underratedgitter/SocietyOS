@@ -50,17 +50,6 @@ export class AuthzService {
     return { societyId, role: membership.role };
   }
 
-  async societyMembership(userId: string, societyId: string): Promise<SocietyMembership> {
-    setRequestSocietyId(societyId);
-    const membership = await this.prisma.societyMembership.findUnique({
-      where: { societyId_userId: { societyId, userId } },
-    });
-    if (!membership || membership.status !== 'ACTIVE') {
-      throw AppException.forbidden('NOT_A_MEMBER', 'You are not an active member of this society');
-    }
-    return membership;
-  }
-
   async flat(userId: string, flatId: string, roles?: MembershipRole[]): Promise<FlatContext> {
     await scopeRequestToOwner(this.prisma, 'flat', flatId);
     const flat = await this.prisma.flat.findUnique({

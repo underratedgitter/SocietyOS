@@ -1,11 +1,15 @@
 import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
   IsArray,
   IsEmail,
   IsIn,
   IsInt,
   IsOptional,
   IsString,
+  IsUUID,
   Matches,
   Max,
   MaxLength,
@@ -144,6 +148,34 @@ export class AddFlatMemberDto {
 
   @IsIn(['OWNER', 'TENANT', 'FAMILY'])
   relationship!: 'OWNER' | 'TENANT' | 'FAMILY';
+}
+
+export class ApproveResidentDto {
+  @IsOptional()
+  @IsUUID()
+  flatId?: string;
+
+  @IsOptional()
+  @IsIn(['OWNER', 'TENANT', 'FAMILY'])
+  relationship?: 'OWNER' | 'TENANT' | 'FAMILY';
+}
+
+export const MAX_BULK_APPROVALS = 50;
+
+export class BulkApproveResidentsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(MAX_BULK_APPROVALS)
+  @ArrayUnique()
+  @IsUUID(undefined, { each: true })
+  userIds!: string[];
+}
+
+export class RejectResidentDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(240)
+  reason?: string;
 }
 
 export class CreateGuardDto {

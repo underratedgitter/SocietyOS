@@ -382,7 +382,7 @@ async function main() {
 
   const mainGateA = await ensureAccessPoint(societyA.id, 'Main Vehicle Gate', 'BOOM_BARRIER');
   const pedestrianA = await ensureAccessPoint(societyA.id, 'Pedestrian Gate', 'SLIDING_GATE');
-  const clubDoorA = await ensureAccessPoint(societyA.id, 'Clubhouse Door', 'DOOR_LOCK');
+  await ensureAccessPoint(societyA.id, 'Clubhouse Door', 'DOOR_LOCK');
   const mainGateB = await ensureAccessPoint(societyB.id, 'Harbour Main Gate', 'BOOM_BARRIER');
 
   const simulatorToken = process.env.SEED_SIMULATOR_TOKEN || 'sos_dev_demo_simulator_token_a_change_me_2026';

@@ -1,6 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { MembershipRole, Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
+import { ListPageQueryDto, pageArgs, pageResult } from '../common/pagination';
+import type { CursorPage } from '../../../../packages/shared-types/src/polls-expenses';
+import type { FlatListItem, ResidentListItem } from '../../../../packages/shared-types/src/directory';
 import { AuthzService } from '../common/authz.service';
 import { AuthService } from '../auth/auth.service';
 import { JwtUser } from '../auth/jwt-auth.guard';
@@ -8,17 +11,26 @@ import { AuditService } from '../common/audit.service';
 import { AppException } from '../common/app.exception';
 import { RlsBypass, runWithMemberSocieties, runWithRlsBypass } from '../common/rls-context';
 import { activeMemberships } from '../common/tenant-scope';
+import { BiometricsService } from '../devices/biometrics.service';
 import { lockBiometricSociety, removeBiometrics } from '../privacy/biometric-privacy';
+import { PASSWORD_SET_RESEND_COOLDOWN_MS, issuePasswordSetInvite } from '../auth/password-set';
 import { mergeVisitorPolicy, visitorPolicy } from './policy';
 import {
   AddFlatMemberDto,
+  ApproveResidentDto,
+  BulkApproveResidentsDto,
   CreateBuildingDto,
   CreateFlatDto,
   CreateGuardDto,
   CreateSocietyDto,
   InviteResidentDto,
+  RejectResidentDto,
   UpdateSocietyDto,
 } from './societies.dto';
+
+type OverviewCount =
+  | 'buildings' | 'flats' | 'residents' | 'pendingResidents' | 'activePasses' | 'pendingPasses'
+  | 'devices' | 'onlineDevices' | 'openAlerts' | 'allowedToday' | 'deniedToday';
 
 @Injectable()
 export class SocietiesService {
@@ -27,6 +39,7 @@ export class SocietiesService {
     private readonly authz: AuthzService,
     private readonly auth: AuthService,
     private readonly audit: AuditService,
+    @Optional() private readonly biometrics?: BiometricsService,
   ) {}
 
   @RlsBypass('PLATFORM_CREATE_SOCIETY')
@@ -245,7 +258,13 @@ export class SocietiesService {
     return flat;
   }
 
-  async listFlats(userId: string, societyId: string) {
+  async listFlats(userId: string, societyId: string): Promise<FlatListItem[]>;
+  async listFlats(userId: string, societyId: string, page: ListPageQueryDto): Promise<FlatListItem[] | CursorPage<FlatListItem>>;
+  async listFlats(
+    userId: string,
+    societyId: string,
+    page: ListPageQueryDto = {},
+  ): Promise<FlatListItem[] | CursorPage<FlatListItem>> {
     const context = await this.authz.society(userId, societyId);
     const where: Prisma.FlatWhereInput = { building: { societyId } };
     if (context.role === 'RESIDENT') {
@@ -267,17 +286,18 @@ export class SocietiesService {
           },
         },
       },
-      orderBy: [{ building: { name: 'asc' } }, { flatNumber: 'asc' }],
+      orderBy: [{ building: { name: 'asc' } }, { flatNumber: 'asc' }, { id: 'asc' }],
+      ...pageArgs(page),
     });
-    return flats.map((flat) => ({
+    return pageResult(flats, page, (flat) => ({
       id: flat.id,
       flatNumber: flat.flatNumber,
       building: flat.building,
       residents: flat.residents.map((link) => ({
         userId: link.user.id,
         name: link.user.name,
-        email: 'email' in link.user ? link.user.email : undefined,
-        phone: 'phone' in link.user ? link.user.phone : undefined,
+        email: 'email' in link.user ? (link.user.email as string) : undefined,
+        phone: 'phone' in link.user ? (link.user.phone as string | null) : undefined,
         relationship: link.relationship,
       })),
     }));
@@ -326,6 +346,7 @@ export class SocietiesService {
     if (!link || link.endedAt) throw AppException.notFound('MEMBERSHIP_NOT_FOUND', 'Active flat membership not found');
 
     const now = new Date();
+    let biometricsRemoved = false;
     const result = await this.prisma.$transaction(async (tx) => {
       await tx.residentFlatMembership.update({
         where: { id: link.id },
@@ -345,6 +366,7 @@ export class SocietiesService {
         });
         await lockBiometricSociety(tx, context.societyId);
         await removeBiometrics(tx, context.societyId, userId, now);
+        biometricsRemoved = true;
       }
       const revoked = await tx.visitorPass.updateMany({
         where: {
@@ -368,6 +390,8 @@ export class SocietiesService {
       });
       return { revokedPasses: revoked.count };
     });
+    // The gate matches templates from memory; drop them only once the deletion is committed.
+    if (biometricsRemoved) this.biometrics?.evictUser(context.societyId, userId);
     return { ok: true, ...result };
   }
 
@@ -387,11 +411,24 @@ export class SocietiesService {
     }));
   }
 
-  async listResidents(userId: string, societyId: string) {
+  async listResidents(userId: string, societyId: string): Promise<ResidentListItem[]>;
+  async listResidents(userId: string, societyId: string, page: ListPageQueryDto): Promise<ResidentListItem[] | CursorPage<ResidentListItem>>;
+  async listResidents(
+    userId: string,
+    societyId: string,
+    page: ListPageQueryDto = {},
+  ): Promise<ResidentListItem[] | CursorPage<ResidentListItem>> {
     const context = await this.authz.society(userId, societyId, ['SOCIETY_ADMIN', 'GUARD']);
     const memberships = await this.prisma.societyMembership.findMany({
       where: { societyId, role: 'RESIDENT', ...(context.role === 'GUARD' ? { status: 'ACTIVE' } : {}) },
       include: {
+        requestedFlat: {
+          select: {
+            id: true,
+            flatNumber: true,
+            building: { select: { id: true, name: true } },
+          },
+        },
         user: {
           include: {
             flatMemberships: {
@@ -401,14 +438,23 @@ export class SocietiesService {
           },
         },
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      ...pageArgs(page),
     });
-    return memberships.map((membership) => ({
+    return pageResult(memberships, page, (membership) => ({
       userId: membership.user.id,
       name: membership.user.name,
       email: context.role === 'SOCIETY_ADMIN' ? membership.user.email : undefined,
       phone: context.role === 'SOCIETY_ADMIN' ? membership.user.phone : undefined,
       status: membership.status,
+      requestedRelationship: membership.requestedRelationship,
+      requestedFlat: membership.requestedFlat
+        ? {
+            id: membership.requestedFlat.id,
+            flatNumber: membership.requestedFlat.flatNumber,
+            building: membership.requestedFlat.building.name,
+          }
+        : null,
       flats: membership.user.flatMemberships.map((link) => ({
         id: link.flat.id,
         flatNumber: link.flat.flatNumber,
@@ -434,6 +480,194 @@ export class SocietiesService {
       status: membership.status,
       createdAt: membership.createdAt,
     }));
+  }
+
+  /**
+   * Approves a self-registered resident. Self-registration deliberately never links a flat or
+   * grants pass rights: the membership stays PENDING_APPROVAL until an administrator approves it,
+   * and approval is the only step that creates the flat link.
+   */
+  async approveResident(
+    caller: JwtUser,
+    actorRole: string,
+    societyId: string,
+    userId: string,
+    dto: ApproveResidentDto,
+  ) {
+    await this.authz.society(caller.sub, societyId, ['SOCIETY_ADMIN']);
+    const membership = await this.prisma.societyMembership.findUnique({
+      where: { societyId_userId: { societyId, userId } },
+      include: { user: { select: { id: true, name: true, email: true, phone: true, passwordUnset: true } } },
+    });
+    if (!membership || membership.role !== 'RESIDENT') {
+      throw AppException.notFound('RESIDENT_NOT_FOUND', 'Resident registration not found');
+    }
+    if (membership.status !== 'PENDING_APPROVAL') {
+      throw AppException.conflict('NOT_PENDING_APPROVAL', 'This resident is not awaiting approval');
+    }
+
+    const flatId = dto.flatId ?? membership.requestedFlatId;
+    if (!flatId) {
+      throw AppException.unprocessable(
+        'FLAT_REQUIRED',
+        'Choose a flat before approving this registration',
+      );
+    }
+    const flat = await this.prisma.flat.findUnique({
+      where: { id: flatId },
+      include: { building: true },
+    });
+    if (!flat || flat.building.societyId !== societyId) {
+      throw AppException.unprocessable('INVALID_FLAT', 'The selected flat does not belong to this society');
+    }
+    const relationship = dto.relationship ?? membership.requestedRelationship ?? 'FAMILY';
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      await this.claimPendingRegistration(tx, membership.id, 'ACTIVE');
+
+      const existing = await tx.residentFlatMembership.findUnique({
+        where: { flatId_userId: { flatId, userId } },
+      });
+      if (existing) {
+        await tx.residentFlatMembership.update({
+          where: { id: existing.id },
+          data: { endedAt: null, relationship },
+        });
+      } else {
+        await tx.residentFlatMembership.create({
+          data: { flatId, userId, relationship },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          societyId,
+          actorUserId: caller.sub,
+          actorRole,
+          action: 'RESIDENT_REGISTRATION_APPROVED',
+          entityType: 'SocietyMembership',
+          entityId: membership.id,
+          meta: { userId, flatId, relationship },
+        },
+      });
+      // Imported residents have no usable password; approval is when they are invited to set one.
+      if (membership.user.passwordUnset) await issuePasswordSetInvite(tx, { societyId, user: membership.user });
+
+      return {
+        userId,
+        name: membership.user.name,
+        status: 'ACTIVE' as const,
+        flat: { id: flat.id, flatNumber: flat.flatNumber, building: flat.building.name },
+        relationship,
+      };
+    });
+
+    return result;
+  }
+
+  /**
+   * Approves several pending residents using each registration's requested flat and relationship.
+   * Every resident goes through approveResident, so tenant scoping, the claim against concurrent
+   * decisions and the per-resident audit entry are identical to a single approval. It is not
+   * all-or-nothing: a resident that cannot be approved is reported with its error code and the
+   * rest still proceed.
+   */
+  async bulkApproveResidents(
+    caller: JwtUser,
+    actorRole: string,
+    societyId: string,
+    dto: BulkApproveResidentsDto,
+  ) {
+    await this.authz.society(caller.sub, societyId, ['SOCIETY_ADMIN']);
+    const results: Array<{ userId: string; status: 'APPROVED' } | { userId: string; status: 'FAILED'; code: string }> = [];
+    for (const userId of dto.userIds) {
+      try {
+        await this.approveResident(caller, actorRole, societyId, userId, {});
+        results.push({ userId, status: 'APPROVED' });
+      } catch (error) {
+        if (!(error instanceof AppException)) throw error;
+        results.push({ userId, status: 'FAILED', code: error.code });
+      }
+    }
+    const approved = results.filter((r) => r.status === 'APPROVED').length;
+    return { approved, failed: results.length - approved, results };
+  }
+
+  /** Sends an approved, imported resident a fresh invite to set their password (the earlier one stops working). */
+  async resendResidentInvite(caller: JwtUser, actorRole: string, societyId: string, userId: string) {
+    await this.authz.society(caller.sub, societyId, ['SOCIETY_ADMIN']);
+    const membership = await this.prisma.societyMembership.findUnique({
+      where: { societyId_userId: { societyId, userId } },
+      include: { user: { select: { id: true, name: true, phone: true, passwordUnset: true } } },
+    });
+    if (!membership || membership.role !== 'RESIDENT') {
+      throw AppException.notFound('RESIDENT_NOT_FOUND', 'Resident not found');
+    }
+    if (membership.status !== 'ACTIVE' || !membership.user.passwordUnset) {
+      throw AppException.conflict('INVITE_NOT_APPLICABLE', 'This resident is not waiting to set a password');
+    }
+    const recent = await this.prisma.passwordSetToken.findFirst({
+      where: { userId, createdAt: { gt: new Date(Date.now() - PASSWORD_SET_RESEND_COOLDOWN_MS) } },
+      select: { id: true },
+    });
+    if (recent) throw AppException.tooMany('An invite was sent a moment ago. Try again in a few minutes.', 'INVITE_RECENTLY_SENT');
+
+    await this.prisma.$transaction(async (tx) => {
+      await issuePasswordSetInvite(tx, { societyId, user: membership.user });
+      await tx.auditLog.create({
+        data: {
+          societyId,
+          actorUserId: caller.sub,
+          actorRole,
+          action: 'RESIDENT_INVITE_RESENT',
+          entityType: 'SocietyMembership',
+          entityId: membership.id,
+          meta: { userId },
+        },
+      });
+    });
+    return { userId, invited: true as const };
+  }
+
+  /** Rejects a self-registered resident. The account remains but cannot enter the society. */
+  async rejectResident(
+    caller: JwtUser,
+    actorRole: string,
+    societyId: string,
+    userId: string,
+    dto: RejectResidentDto,
+  ) {
+    await this.authz.society(caller.sub, societyId, ['SOCIETY_ADMIN']);
+    const membership = await this.prisma.societyMembership.findUnique({
+      where: { societyId_userId: { societyId, userId } },
+    });
+    if (!membership || membership.role !== 'RESIDENT') {
+      throw AppException.notFound('RESIDENT_NOT_FOUND', 'Resident registration not found');
+    }
+    if (membership.status !== 'PENDING_APPROVAL') {
+      throw AppException.conflict('NOT_PENDING_APPROVAL', 'This resident is not awaiting approval');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await this.claimPendingRegistration(tx, membership.id, 'DISABLED');
+      await tx.auditLog.create({
+        data: {
+          societyId,
+          actorUserId: caller.sub,
+          actorRole,
+          action: 'RESIDENT_REGISTRATION_REJECTED',
+          entityType: 'SocietyMembership',
+          entityId: membership.id,
+          meta: {
+            userId,
+            requestedFlatId: membership.requestedFlatId,
+            reason: dto.reason ?? null,
+          },
+        },
+      });
+    });
+
+    return { userId, status: 'DISABLED' as const };
   }
 
   async createGuard(caller: JwtUser, actorRole: string, societyId: string, dto: CreateGuardDto) {
@@ -476,37 +710,37 @@ export class SocietiesService {
     const now = new Date();
     const since = new Date(now.getTime() - 24 * 3600 * 1000);
     const onlineSince = new Date(now.getTime() - 2 * 60 * 1000);
-    const [
-      buildings,
-      flats,
-      residents,
-      activePasses,
-      pendingPasses,
-      devices,
-      onlineDevices,
-      alerts,
-      allowedToday,
-      deniedToday,
-      recentEvents,
-      society,
-    ] = await Promise.all([
-      this.prisma.building.count({ where: { societyId } }),
-      this.prisma.flat.count({ where: { building: { societyId } } }),
-      this.prisma.societyMembership.count({ where: { societyId, role: 'RESIDENT', status: 'ACTIVE' } }),
-      this.prisma.visitorPass.count({
-        where: {
-          societyId,
-          status: 'ACTIVE',
-          validFrom: { lte: now },
-          validUntil: { gte: now },
-        },
-      }),
-      this.prisma.visitorPass.count({ where: { societyId, status: 'PENDING_APPROVAL' } }),
-      this.prisma.device.count({ where: { societyId } }),
-      this.prisma.device.count({ where: { societyId, status: 'ACTIVE', lastSeenAt: { gte: onlineSince } } }),
-      this.prisma.securityAlert.count({ where: { societyId, resolvedAt: null } }),
-      this.prisma.accessEvent.count({ where: { societyId, decision: 'AUTHORIZED', requestedAt: { gte: since } } }),
-      this.prisma.accessEvent.count({ where: { societyId, decision: 'DENIED', requestedAt: { gte: since } } }),
+    const [[counts], recentEvents, society] = await Promise.all([
+      this.prisma.$queryRaw<Record<OverviewCount, bigint>[]>`
+        SELECT
+          (SELECT count(*) FROM "Building" WHERE "societyId" = ${societyId}::uuid) AS "buildings",
+          (SELECT count(*) FROM "Flat" f JOIN "Building" b ON b.id = f."buildingId"
+            WHERE b."societyId" = ${societyId}::uuid) AS "flats",
+          (SELECT count(*) FROM "SecurityAlert" WHERE "societyId" = ${societyId}::uuid AND "resolvedAt" IS NULL) AS "openAlerts",
+          m."residents", m."pendingResidents", p."activePasses", p."pendingPasses",
+          d."devices", d."onlineDevices", e."allowedToday", e."deniedToday"
+        FROM (
+          SELECT count(*) FILTER (WHERE status = 'ACTIVE') AS "residents",
+                 count(*) FILTER (WHERE status = 'PENDING_APPROVAL') AS "pendingResidents"
+          FROM "SocietyMembership" WHERE "societyId" = ${societyId}::uuid AND role = 'RESIDENT'
+        ) m,
+        (
+          SELECT count(*) FILTER (WHERE status = 'ACTIVE' AND "validFrom" <= ${now.toISOString()}::timestamptz
+                                   AND "validUntil" >= ${now.toISOString()}::timestamptz) AS "activePasses",
+                 count(*) FILTER (WHERE status = 'PENDING_APPROVAL') AS "pendingPasses"
+          FROM "VisitorPass" WHERE "societyId" = ${societyId}::uuid
+        ) p,
+        (
+          SELECT count(*) AS "devices",
+                 count(*) FILTER (WHERE status = 'ACTIVE' AND "lastSeenAt" >= ${onlineSince.toISOString()}::timestamptz) AS "onlineDevices"
+          FROM "Device" WHERE "societyId" = ${societyId}::uuid
+        ) d,
+        (
+          SELECT count(*) FILTER (WHERE decision = 'AUTHORIZED') AS "allowedToday",
+                 count(*) FILTER (WHERE decision = 'DENIED') AS "deniedToday"
+          FROM "AccessEvent" WHERE "societyId" = ${societyId}::uuid AND "requestedAt" >= ${since.toISOString()}::timestamptz
+        ) e
+      `,
       this.prisma.accessEvent.findMany({
         where: { societyId },
         include: {
@@ -520,16 +754,17 @@ export class SocietiesService {
     ]);
     return {
       counts: {
-        buildings,
-        flats,
-        residents,
-        activePasses,
-        pendingPasses,
-        devices,
-        onlineDevices,
-        openAlerts: alerts,
-        allowedToday,
-        deniedToday,
+        buildings: Number(counts.buildings),
+        flats: Number(counts.flats),
+        residents: Number(counts.residents),
+        pendingResidents: Number(counts.pendingResidents),
+        activePasses: Number(counts.activePasses),
+        pendingPasses: Number(counts.pendingPasses),
+        devices: Number(counts.devices),
+        onlineDevices: Number(counts.onlineDevices),
+        openAlerts: Number(counts.openAlerts),
+        allowedToday: Number(counts.allowedToday),
+        deniedToday: Number(counts.deniedToday),
       },
       recentEvents,
       policy: visitorPolicy(society?.settings),
@@ -581,6 +816,14 @@ export class SocietiesService {
         throw AppException.conflict('ROLE_CONFLICT', 'This user already has a staff role in this society');
       }
       if (!membership) {
+        // An existing account that has never belonged to this society is not the resident's to
+        // enrol; only accounts created by this invitation, or an administrator's decision, qualify.
+        if (input.actorRole !== 'SOCIETY_ADMIN' && created.temporaryPassword === null) {
+          throw AppException.conflict(
+            'ACCOUNT_NOT_IN_SOCIETY',
+            'This person already has an account but is not a member of the society. Ask a society administrator to add them.',
+          );
+        }
         await tx.societyMembership.create({
           data: {
             societyId: input.societyId,
@@ -590,6 +833,14 @@ export class SocietiesService {
           },
         });
       } else if (membership.status !== 'ACTIVE') {
+        // A disabled (rejected or removed) or pending membership is an administrator decision;
+        // a resident adding household members must not be able to overturn it.
+        if (input.actorRole !== 'SOCIETY_ADMIN') {
+          throw AppException.conflict(
+            'MEMBERSHIP_NOT_ACTIVE',
+            'This person is not an active member of the society. Ask a society administrator to add them.',
+          );
+        }
         await tx.societyMembership.update({
           where: { id: membership.id },
           data: { status: 'ACTIVE' },
@@ -636,6 +887,24 @@ export class SocietiesService {
         temporaryPassword: created.temporaryPassword,
       };
     });
+  }
+
+  /**
+   * Decides a pending registration only if it is still pending, so two administrators acting at
+   * once cannot both approve, or approve and reject; the loser gets 409 and its transaction rolls back.
+   */
+  private async claimPendingRegistration(
+    tx: Prisma.TransactionClient,
+    membershipId: string,
+    status: 'ACTIVE' | 'DISABLED',
+  ): Promise<void> {
+    const claimed = await tx.societyMembership.updateMany({
+      where: { id: membershipId, status: 'PENDING_APPROVAL' },
+      data: { status, requestedFlatId: null, requestedRelationship: null },
+    });
+    if (claimed.count !== 1) {
+      throw AppException.conflict('NOT_PENDING_APPROVAL', 'This resident is not awaiting approval');
+    }
   }
 
   private assertTimezone(timezone: string): void {

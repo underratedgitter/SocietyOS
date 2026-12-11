@@ -1,19 +1,23 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { SocietyScopeGuard } from '../auth/society-scope.guard';
 import { RequireRoles } from '../auth/require-roles.decorator';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { AuthedRequest, JwtUser } from '../auth/jwt-auth.guard';
+import { ListPageQueryDto } from '../common/pagination';
 import { paramStr } from '../common/params';
 import { SocietiesService } from './societies.service';
 import {
   AddFlatMemberDto,
+  ApproveResidentDto,
+  BulkApproveResidentsDto,
   CreateBuildingDto,
   CreateFlatDto,
   CreateGuardDto,
   CreateSocietyDto,
   InviteResidentDto,
+  RejectResidentDto,
   UpdateSocietyDto,
 } from './societies.dto';
 
@@ -92,8 +96,8 @@ export class SocietiesController {
 
   @Get('societies/:societyId/flats')
   @UseGuards(SocietyScopeGuard)
-  listFlats(@CurrentUser() user: JwtUser, @Req() req: AuthedRequest) {
-    return this.societies.listFlats(user!.sub, paramStr(req.params.societyId));
+  listFlats(@CurrentUser() user: JwtUser, @Req() req: AuthedRequest, @Query() page: ListPageQueryDto) {
+    return this.societies.listFlats(user!.sub, paramStr(req.params.societyId), page);
   }
 
   @Post('societies/:societyId/residents')
@@ -111,10 +115,73 @@ export class SocietiesController {
   @Get('societies/:societyId/residents')
   @UseGuards(SocietyScopeGuard)
   @RequireRoles('SOCIETY_ADMIN', 'GUARD')
-  listResidents(@CurrentUser() user: JwtUser, @Req() req: AuthedRequest) {
+  listResidents(@CurrentUser() user: JwtUser, @Req() req: AuthedRequest, @Query() page: ListPageQueryDto) {
     return this.societies.listResidents(
       user!.sub,
       paramStr(req.params.societyId),
+      page,
+    );
+  }
+
+  @Post('societies/:societyId/residents/approve')
+  @UseGuards(SocietyScopeGuard)
+  @RequireRoles('SOCIETY_ADMIN')
+  bulkApproveResidents(
+    @CurrentUser() user: JwtUser,
+    @Req() req: AuthedRequest,
+    @Body() dto: BulkApproveResidentsDto,
+  ) {
+    return this.societies.bulkApproveResidents(
+      user!,
+      req.membership!.role,
+      paramStr(req.params.societyId),
+      dto,
+    );
+  }
+
+  @Post('societies/:societyId/residents/:userId/approve')
+  @UseGuards(SocietyScopeGuard)
+  @RequireRoles('SOCIETY_ADMIN')
+  approveResident(
+    @CurrentUser() user: JwtUser,
+    @Req() req: AuthedRequest,
+    @Body() dto: ApproveResidentDto,
+  ) {
+    return this.societies.approveResident(
+      user!,
+      req.membership!.role,
+      paramStr(req.params.societyId),
+      paramStr(req.params.userId),
+      dto,
+    );
+  }
+
+  @Post('societies/:societyId/residents/:userId/resend-invite')
+  @UseGuards(SocietyScopeGuard)
+  @RequireRoles('SOCIETY_ADMIN')
+  resendResidentInvite(@CurrentUser() user: JwtUser, @Req() req: AuthedRequest) {
+    return this.societies.resendResidentInvite(
+      user!,
+      req.membership!.role,
+      paramStr(req.params.societyId),
+      paramStr(req.params.userId),
+    );
+  }
+
+  @Post('societies/:societyId/residents/:userId/reject')
+  @UseGuards(SocietyScopeGuard)
+  @RequireRoles('SOCIETY_ADMIN')
+  rejectResident(
+    @CurrentUser() user: JwtUser,
+    @Req() req: AuthedRequest,
+    @Body() dto: RejectResidentDto,
+  ) {
+    return this.societies.rejectResident(
+      user!,
+      req.membership!.role,
+      paramStr(req.params.societyId),
+      paramStr(req.params.userId),
+      dto,
     );
   }
 
