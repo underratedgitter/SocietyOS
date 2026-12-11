@@ -82,3 +82,48 @@ the drill ID through the configured channel. The script reports Alertmanager's
 acceptance of the alert. Record the recipient's acknowledgment separately.
 Monitoring runs on the same host as the stack. Host loss, disk usage, and
 backup freshness require separate host or external monitoring.
+
+## Upgrade notes: Nginx terminates TLS
+
+Read these before recreating Nginx on an existing deployment. Each item is a
+change in behaviour, not an opt-in.
+
+**Reconfigure any TLS terminator, tunnel or load balancer first.** Nginx now
+serves HTTPS on 443 with its own certificate and answers every HTTP request on
+80 with a 308 redirect to `https://$NGINX_PUBLIC_HOST`. It publishes
+`0.0.0.0:80` and `0.0.0.0:443` by default (it used to publish
+`127.0.0.1:80`), and it no longer trusts `X-Forwarded-For` or
+`X-Forwarded-Proto` from an upstream proxy (`set_real_ip_from` and the
+forwarded-protocol map are gone). If a terminator still forwards plain HTTP to
+Nginx:
+
+- the terminator and Nginx loop on the 308 redirect and clients never load the page;
+- a terminator on the same host cannot bind 80 or 443 while Docker holds them;
+- Nginx sees the terminator's address for every request, so all users share one
+  per-IP rate limit and the API logs the terminator as the client.
+
+Follow [Migrate from a terminator-fronted deployment](DEPLOYMENT.md#migrate-from-a-terminator-fronted-deployment)
+before you deploy. There is no proxy mode.
+
+**HTTP-only terminals stop delivering.** `NGINX_HTTP_DEVICE_PUSH` defaults to
+`off`, so `/iclock/` (ZKTeco ADMS) and `/api/v1/device-api/push/` are
+redirected with the rest of HTTP traffic, and terminals that cannot use TLS do
+not follow the redirect. Their events are lost until you move them to HTTPS or
+export `NGINX_HTTP_DEVICE_PUSH=on` and recreate Nginx (see
+[HTTP-only terminals](DEPLOYMENT.md#http-only-terminals) for the exposure). The
+value must be exactly `on` or `off`; any other value stops Nginx at startup
+and the container restarts in a loop. The production preflight rejects it.
+
+**Alertmanager fails closed.** It starts only when the `alertmanager_webhook_url`
+secret holds a single `https://` URL, and it exits at startup otherwise, so the
+alerting path never silently drops pages. `OBS_ALERTMANAGER_CONFIG` is no
+longer read; see [Monitoring and paging](#monitoring-and-paging) for the
+migration. Create the secret file before you recreate the stack.
+
+**The preflight always loads the observability overlay.**
+`infrastructure/tests/production-secrets.sh` now combines
+`docker-compose.prod.yml` with `docker-compose.observability.yml` and checks
+the Alertmanager secret wiring, whether or not you ran observability before.
+Hosts without the overlay need the webhook secret file for the preflight to
+pass, and the production alias must include the overlay (see the
+[runbook](RUNBOOK.md)).

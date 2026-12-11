@@ -372,7 +372,8 @@ HTTP. Terminals that call `/api/v1/device-api/push/` may be in the same
 position. By default these paths are redirected like everything else, which such
 terminals do not follow. To serve only these two path prefixes over HTTP on
 port 80, export `NGINX_HTTP_DEVICE_PUSH=on` and recreate Nginx. Other paths
-keep the HTTPS redirect.
+keep the HTTPS redirect. The value must be exactly `on` or `off`: Nginx fails to
+start on anything else, and the production preflight rejects it.
 
 Cleartext carries the push token in the URL and the event data, including
 attendance records and face pictures, so anyone on the network path can read or

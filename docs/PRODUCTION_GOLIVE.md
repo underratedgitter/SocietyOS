@@ -9,7 +9,7 @@ Status as of 2026-11-30: written from a static read of the repo. Nothing here wa
 | # | Decision | Recommendation | Owner | Value |
 | --- | --- | --- | --- | --- |
 | D1 | Hosting provider, region, host type | Single VM, region close to the societies; data-residency needs are a legal question (see A1) | Founder / Infra | [TO FILL] |
-| D2 | TLS terminator | Same-host reverse proxy or managed LB/tunnel (DEPLOYMENT.md:322-328). No terminator config ships in the repo | Infra | [TO FILL] |
+| D2 | TLS certificate | Nginx in the stack terminates TLS on 443 (DEPLOYMENT.md section 4). Decide who issues and renews the certificate for `NGINX_PUBLIC_HOST`; no separate terminator, tunnel or LB sits in front of Nginx | Infra | [TO FILL] |
 | D3 | Public hostnames | One for the web/API (`WEB_URL`); a second for MQTT only if remote controllers connect (DEPLOYMENT.md:226-247) | Infra | [TO FILL] |
 | D4 | Secret manager | Required by DEPLOYMENT.md:55,71,392; none chosen in the repo | Infra | [TO FILL] |
 | D5 | Offsite backup target and encryption tool | Any object store or second host; encryption tool of your choice (example in 8.3) | Infra | [TO FILL] |
@@ -32,23 +32,23 @@ Checklist:
 - [ ] Encrypt the data disk (provider volume encryption or LUKS). Secret files, `postgres_data` and local dumps are plaintext on the host disk (DEPLOYMENT.md:55-72). RELEASE_READINESS.md:12 lists disk encryption as needing deployment evidence. Evidence: [TO FILL].
 - [ ] Enable NTP/chrony. TOTP for admins needs synchronized clocks (RUNBOOK.md:236-237); the repo has no NTP step. Evidence: `timedatectl status` output.
 - [ ] `systemctl enable docker` so `restart: unless-stopped` services return after reboot (every service in prod.yml). Reboot the host once and confirm all services reach healthy. [verify]
-- [ ] Host firewall / security group: allow 443 (and 8883 only from controller networks); SSH from known addresses only; keep 80 closed publicly (nginx binds `127.0.0.1:80` by default, prod.yml:169). Docker-published ports can bypass host firewall rules such as ufw, so filter at the provider firewall or in the `DOCKER-USER` chain and confirm with an external port scan. [verify]
+- [ ] Host firewall / security group: allow 443 (and 8883 only from controller networks); SSH from known addresses only; 80 stays open for the HTTP-to-HTTPS redirect (nginx publishes `0.0.0.0:80` and `0.0.0.0:443` by default; restrict with `NGINX_HTTP_BIND`/`NGINX_HTTPS_BIND`, or leave 80 closed if no terminal needs it). Docker-published ports can bypass host firewall rules such as ufw, so filter at the provider firewall or in the `DOCKER-USER` chain and confirm with an external port scan. [verify]
 - [ ] Unattended OS security updates plus a monthly maintenance window (RUNBOOK.md:328).
 
 ## 2. DNS
 
-- [ ] Create A/AAAA for the web hostname (D3) pointing at the host or terminator. Lower TTL ahead of cutover [TO FILL].
+- [ ] Create A/AAAA for the web hostname (D3) pointing at the host. Lower TTL ahead of cutover [TO FILL].
 - [ ] If remote controllers use MQTT TLS, create the broker hostname; the broker certificate SAN must match it (DEPLOYMENT.md:74-77).
 - [ ] Evidence: `dig +short <hostname>` from two networks.
 
 ## 3. HTTPS (web/API)
 
-Compose nginx serves HTTP only (nginx.conf:65-67). The API refuses non-HTTPS origins in production (DEPLOYMENT.md:94).
+Compose nginx terminates TLS itself (site.conf.template) and redirects HTTP with a 308. The API refuses non-HTTPS origins in production (DEPLOYMENT.md:94).
 
-- [ ] Put a terminator in front (D2). Illustrative same-host Caddy config (not in the repo, untested): a site block for the hostname with `reverse_proxy 127.0.0.1:8080`. Because the terminator needs public 80/443 for certificate issuance and redirect, move nginx off port 80 with `NGINX_HTTP_BIND=127.0.0.1:8080` (DEPLOYMENT.md:333-335). DEPLOYMENT.md:328 says "proxying to 127.0.0.1:80", which would collide with a terminator that also listens on 80 (suspected, check with `ss -ltnp`).
+- [ ] Install the certificate chain and key for `NGINX_PUBLIC_HOST` as `nginx_tls_cert` and `nginx_tls_key` (DEPLOYMENT.md section 4). Do not put a terminator, tunnel or LB that forwards plain HTTP in front of nginx: it causes an endless 308 redirect, port 80/443 clashes on the same host and one shared per-IP rate limit (RELEASE.md "Upgrade notes"; DEPLOYMENT.md "Migrate from a terminator-fronted deployment"). Check with `ss -ltnp` that nothing else holds 80 or 443.
 - [ ] `WEB_URL` in `api_config` (written in section 4) is the public `https://` origin (DEPLOYMENT.md:143). Checks that need a running stack are in section 5a.
-- [ ] Real client IP: nginx trusts X-Forwarded-For from all RFC1918 ranges and loopback (nginx.conf:46-51). If an external terminator reaches nginx on a private IP, narrow `set_real_ip_from` to the terminator address (DEPLOYMENT.md:341-343); this is a deployer-side edit to nginx.conf. Per-IP rate limiting (nginx.conf:60, 117) depends on it. Verify in section 5a.
-- [ ] Certificate renewal is automated by the terminator, or a calendar owner exists: [TO FILL]. Add an external certificate-expiry check (section 7.4); no rule in alerts.yml covers it.
+- [ ] Real client IP: nginx no longer trusts `X-Forwarded-For` from an upstream (no `set_real_ip_from`); it forwards the peer address it sees. Clients must reach nginx directly so per-IP rate limiting (`limit_req_zone` in nginx.conf) sees real addresses. Verify in section 5a.
+- [ ] Certificate renewal is automated (ACME hook that recreates nginx, DEPLOYMENT.md "ACME issuance and renewal"), or a calendar owner exists: [TO FILL]. Add an external certificate-expiry check (section 7.4); no rule in alerts.yml covers it.
 - [ ] Broker certificate (separate from the web certificate): install `mqtt_tls_cert` (chain, leaf first) and `mqtt_tls_key` (`1883:1883`, mode 600) before first start (DEPLOYMENT.md:74-78). Renewal is manual: copy files, then `up -d --no-deps --force-recreate mosquitto` (DEPLOYMENT.md:220-224). Calendar owner and renewal date: [TO FILL]. Skipping this section is only valid if no remote controllers are used; the secret files are still required for compose to start (prod.yml:78,198-201).
 
 ## 4. Secrets (Docker file-backed secrets)
@@ -60,7 +60,7 @@ Per DEPLOYMENT.md:47-114 and docker-compose.prod.yml:191-204. Do not read or pas
 - [ ] Files present with the right owner and mode: `api_config` (600, `10001:10001` — matches apps/api/Dockerfile:27-28), `postgres_password`, `postgres_app_password` (script-only), `mqtt_health_options`, `mqtt_tls_cert` (644), `mqtt_tls_key` (600, `1883:1883`), `redis/password` (600).
 - [ ] `api_config` has: HTTPS `WEB_URL`; `DATABASE_URL` as `societyos_app`; `MIGRATION_DATABASE_URL` as owner; explicit `DEVICE_SECRET_ENC_KEY`; `REDIS_URL` and MQTT credentials matching their files (DEPLOYMENT.md:102-107,141-153).
 - [ ] Back up `CREDENTIAL_HMAC_KEY` and `DEVICE_SECRET_ENC_KEY` with the database backups; losing them invalidates credentials, device secrets and (for the encryption key) stored TOTP secrets (DEPLOYMENT.md:113-114; RUNBOOK.md:273-276). Back up Mosquitto `passwd` and `acl` too (git-ignored host files, .gitignore:17-18; RUNBOOK.md:284-285).
-- [ ] Preflight: `sh infrastructure/tests/production-secrets.sh` (needs `jq`; asserts no `env_file` and the secret wiring) and `docker compose -f docker-compose.prod.yml config -q`.
+- [ ] Preflight: `sh infrastructure/tests/production-secrets.sh` (needs `jq`; asserts no `env_file` and the secret wiring) and `docker compose -f docker-compose.prod.yml -f docker-compose.observability.yml config -q`. The preflight always loads the observability overlay, so the Alertmanager secret files must exist.
 - [ ] Generate broker credentials: `MQTT_API_PASSWORD=... sh infrastructure/scripts/generate-mqtt-credentials.sh` (DEPLOYMENT.md:176-209).
 - [ ] Record who can read the secret manager and who holds the break-glass copy: [TO FILL].
 
@@ -80,9 +80,9 @@ Pick **one** deployment method and use it for upgrades and rollback too (see gap
 
 - [ ] Verify over the public name: `curl -fsS https://<host>/healthz` and `/api/v1/readyz`; confirm `Secure; HttpOnly; SameSite=Strict` cookies and HSTS on a login response (RELEASE_READINESS.md:85 describes the local equivalent).
 - [ ] `sh infrastructure/nginx/assert-metrics-denied.sh http://127.0.0.1:<nginx bind port>` returns 403/404 for `/metrics` and `/api/v1/metrics` (script default port is 62080, so pass the URL). Repeat through the public hostname with curl: both must be 404.
-- [ ] Real client IP: `/api/` access log lines show real client IPs, not the terminator's (DEPLOYMENT.md:344-346); read them with `docker compose <files> logs nginx`.
+- [ ] Real client IP: `/api/` access log lines show real client IPs (DEPLOYMENT.md section 4); read them with `docker compose <files> logs nginx`.
 
-If the terminator is on the same host and nginx moved to `127.0.0.1:8080`, every `http://localhost/...` command in RUNBOOK.md (lines 21-22, 78, 102) and DEPLOYMENT.md:312-313 needs that port.
+Health checks on the host use `https://$NGINX_PUBLIC_HOST/...`; plain `http://localhost/...` commands in RUNBOOK.md and DEPLOYMENT.md only get the 308 redirect unless `NGINX_HTTP_DEVICE_PUSH=on` serves the terminal paths.
 
 ## 6. Observability overlay
 
@@ -94,11 +94,11 @@ DEPLOYMENT.md does not mention the overlay at all; the procedure is in RELEASE.m
 
 ## 7. Alert routing that pages a human
 
-The shipped Alertmanager config has one receiver, `local`, with no integration (alertmanager.yml:10-11), so **nothing leaves the host by default**. RELEASE.md:60 states delivery to a production on-call integration is unverified, and RELEASE_READINESS.md:19 lists real paging as having no evidence.
+Alertmanager fails closed: it refuses to start unless the `alertmanager_webhook_url` secret holds one `https://` URL, and the `on-call` receiver posts critical alerts to it (alertmanager-start.sh). Delivery to the production on-call integration is still unverified until the test-fire below, and RELEASE_READINESS.md:19 lists real paging as having no evidence.
 
 ### 7.1 Configure
 
-- [ ] Create the private config outside Git, based on RELEASE.md:40-56: route `severity="critical"` to the on-call receiver and keep `local` as the default. Store the integration key in the secret manager. Point `OBS_ALERTMANAGER_CONFIG` at its absolute path (observability.yml:33). The file must be readable by the container user (RELEASE.md:38 "container-readable"); check `logs alertmanager` for permission errors. [verify]
+- [ ] Create `alertmanager_webhook_url` (one HTTPS URL, outside Git, mode 600, owner `65534:65534`) pointing at your on-call integration or a relay that accepts Alertmanager webhook payloads; optionally set `ALERTMANAGER_EMAIL_CONFIG_FILE` for email (RELEASE.md "Monitoring and paging"). `OBS_ALERTMANAGER_CONFIG` is no longer read; if the host used it, move its destination into the secret. Store the URL in the secret manager. Check `logs alertmanager` for startup errors. [verify]
 - [ ] Decide whether `warning` alerts (latency, outbox, Redis; alerts.yml:26,50,58) page, ticket or only show locally. With the example route they only reach `local`. Decision: [TO FILL].
 - [ ] Validate: `docker compose <files> exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml` [verify]; recreate Alertmanager; confirm `up{job="alertmanager"}` is 1.
 - [ ] On-call roster, escalation (primary, secondary) and acknowledge-within target: [TO FILL] (Ops lead). Link RUNBOOK.md "First five minutes" from the page text.
@@ -249,7 +249,7 @@ Rollback decision:
 | New release has no migration, or migration is backward compatible | Restore the previous digest pair in the override, `pull`, `up -d --no-build --wait` (RELEASE.md:30) |
 | Migration incompatible with the old API, or faulty | Stop `api` and `web`; restore the pre-upgrade dump with `restore-postgres.sh`; then start the previous digest pair using the full compose file list; note the data-loss window in the ticket (RUNBOOK.md:78-83). Do not hand-edit the schema (DEPLOYMENT.md:416-417) |
 | Tenant isolation problem only | Revert `DATABASE_URL` to the owner and recreate the API (RLS.md:290-293); this weakens isolation, so treat it as temporary |
-| Bad certificate or DNS change | Revert the terminator configuration or record; not covered by the repo |
+| Bad certificate or DNS change | Revert the DNS record or reinstall the previous certificate and recreate nginx; not covered by the repo |
 
 - [ ] Rehearse one full upgrade and rollback on staging or before go-live, using two real release tags. If only one tag exists, say so: [TO FILL].
 - [ ] Keep the previous two digest pairs in the deploy record and make sure the registry keeps them (private packages need read credentials on the host, RELEASE.md:28).
@@ -303,8 +303,8 @@ Severity is a release-impact judgement from a static read. Confirmed means visib
 
 | ID | Sev | Docs say | Files do | Evidence | Status |
 | --- | --- | --- | --- | --- | --- |
-| G1 | High | TLS via LB, tunnel, Caddy or Nginx with certs (DEPLOYMENT.md:322-328; snippet :348-366) | No terminator or certificate config ships. Only an HTTP nginx server; compose publishes only `80` on loopback | nginx.conf:65-67; docker-compose.prod.yml:168-169 | Confirmed |
-| G2 | Med | Terminator "proxying to 127.0.0.1:80" (DEPLOYMENT.md:328) | A same-host terminator that also needs port 80 cannot bind it while Docker holds `127.0.0.1:80` | prod.yml:169; DEPLOYMENT.md:333-335 | Suspected |
+| G1 | High | TLS terminated by Nginx with a mounted certificate (DEPLOYMENT.md section 4) | site.conf.template serves 443 and redirects 80; compose publishes 80 and 443 | site.conf.template; docker-compose.prod.yml nginx | Resolved |
+| G2 | Med | A terminator in front of Nginx | Not supported: Nginx owns 80 and 443, so a same-host terminator clashes on both ports | docker-compose.prod.yml nginx; DEPLOYMENT.md "Migrate from a terminator-fronted deployment" | Resolved |
 | G3 | High | Copy dumps to encrypted off-host storage (DEPLOYMENT.md:390-391) | Script writes a plaintext local dump only; no encryption, upload, secrets or Mosquitto file backup | backup-postgres.sh:8-9,55-68 | Confirmed |
 | G4 | Low | Cron example uses `RETENTION_DAYS=30` (DEPLOYMENT.md:375,388) | Script default is 14; default dir is inside the repo tree | backup-postgres.sh:14-15 | Confirmed |
 | G5 | High | Weekly rehearsal "into a scratch database" (RUNBOOK.md:319) | Restore script has no target option; it stops api/web and restores into the live DB | restore-postgres.sh:40-56 | Confirmed |
@@ -312,14 +312,14 @@ Severity is a release-impact judgement from a static read. Confirmed means visib
 | G7 | Low | Header advises a fresh backup before restoring | Not enforced; no backup is taken | restore-postgres.sh:7-8 | Confirmed |
 | G8 | High | RPO 24 h from a nightly dump (RUNBOOK.md:306); managed PITR missing evidence (RELEASE_READINESS.md:19) | No WAL archiving or PITR configuration anywhere | docker-compose.prod.yml:12-36 | Confirmed |
 | G9 | High | `sos` alias is the prod file only (RUNBOOK.md:7); DEPLOYMENT.md:406-429 rolls back via local rebuild and retags; RELEASE.md:14-30 rolls back via digest override | api/web have only `build:` (no `image:`), so the retags in DEPLOYMENT.md:427-428 are referenced by nothing. Running `sos up -d --force-recreate api` or the restore script (`-f $COMPOSE_FILE`, a single path) with only the prod file would recreate api/web from a local build and without `OBSERVABILITY_ENABLED` when overlays are in use | prod.yml:99-101,136-141; observability.yml:2-5; restore-postgres.sh:56; RUNBOOK.md:138,222 | Confirmed for the file contents; runtime effect suspected. Workaround to test: write `docker compose <all files> config` to one file and set `COMPOSE_FILE` to it for the scripts [verify] |
-| G10 | High | Alertmanager "route critical alerts to on-call" (RELEASE.md:38) | Shipped receiver has no integration; nothing is delivered until a private config is mounted | alertmanager.yml:10-11; observability.yml:33 | Confirmed |
+| G10 | High | Alertmanager routes critical alerts to on-call (RELEASE.md "Monitoring and paging") | The `on-call` receiver posts to the HTTPS URL in `alertmanager_webhook_url`; Alertmanager refuses to start without it. Delivery to a real on-call integration is not yet evidenced | alertmanager-start.sh; docker-compose.observability.yml | Fixed; delivery evidence pending |
 | G11 | Med | Observability overlay documented only in RELEASE.md | DEPLOYMENT.md (go-live guide) never references it; its monitoring section says only to point an uptime monitor at `/healthz` | DEPLOYMENT.md:431-442 | Confirmed |
 | G12 | High | Host loss, disk and backup freshness need separate monitoring (RELEASE.md:58) | No such rule, exporter, dead-man's-switch or external check ships. `SocietyOSAlertmanagerDown` is evaluated by the same Prometheus | alerts.yml:67-72; prometheus.yml:13-22 | Confirmed |
 | G13 | Med | Logs bounded to avoid filling the disk (prod.yml:3-4 comment) | Observability services have no logging limit; no log shipping or stated retention period for any service | docker-compose.observability.yml:7-49 | Confirmed |
 | G14 | Low | Change the Grafana password at first login (RELEASE.md:36) | Compose sets no admin password; loopback bind is the only control | observability.yml:40-44 | Confirmed |
 | G15 | Med | Broker certificate renewal: recreate Mosquitto (DEPLOYMENT.md:220-224) | No automation or expiry alert; the broker cert is a separate secret from the web cert | prod.yml:198-201; mosquitto.prod.conf:11-14 | Confirmed |
-| G16 | Med | Nginx trusts X-Forwarded-For from all private ranges; narrow it (DEPLOYMENT.md:341-343) | Default is not narrowed. With the default loopback bind only local processes reach nginx; if `NGINX_HTTP_BIND` is a private non-loopback IP, other hosts on that network can spoof client IPs and dodge the per-IP limit | nginx.conf:46-51,60 | Confirmed |
-| G17 | Low | Check health at `http://localhost` (DEPLOYMENT.md:312-313; RUNBOOK.md:21) | Proves nginx only, not the public HTTPS path or the terminator; the port in these commands must follow `NGINX_HTTP_BIND` | n/a | Confirmed |
+| G16 | Med | Nginx trusts X-Forwarded-For from an upstream | It does not: `set_real_ip_from` was removed and routes forward the peer address, so spoofed headers cannot change the per-IP limit. A forwarding proxy in front makes all users share one limit | nginx.conf; routes.conf | Resolved |
+| G17 | Low | Check health at `http://localhost` (RUNBOOK.md:21) | Nginx answers plain HTTP with a 308 redirect; use `https://$NGINX_PUBLIC_HOST/healthz` | site.conf.template | Confirmed |
 | G18 | Med | Admin MFA needs synchronized clocks (RUNBOOK.md:236-237) | No NTP step in DEPLOYMENT.md | DEPLOYMENT.md:40-46 | Confirmed |
 | G19 | Med | Disk and backup encryption "need deployment-specific evidence" (RELEASE_READINESS.md:12) | Secret files, `postgres_data` and dumps are plaintext on the host disk | DEPLOYMENT.md:55-72; backup-postgres.sh:44-46 | Confirmed |
 | G20 | Low | Docs size 2 vCPU / 4 GB minimum (DEPLOYMENT.md:43) | Container limits sum to 5.0 CPU / 2,944 MB before observability; no production capacity evidence | prod.yml limits; CAPACITY.md:85 | Confirmed |
