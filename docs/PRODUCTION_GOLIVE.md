@@ -14,7 +14,7 @@ Status as of 2026-11-30: written from a static read of the repo. Nothing here wa
 | D4 | Secret manager | Required by DEPLOYMENT.md:55,71,392; none chosen in the repo | Infra | [TO FILL] |
 | D5 | Offsite backup target and encryption tool | Any object store or second host; encryption tool of your choice (example in 8.3) | Infra | [TO FILL] |
 | D6 | Recovery targets | Pilot documented as RPO 24 h, RTO 2 h (RUNBOOK.md:306). Accept explicitly or fund PITR (section 10) | Founder | [TO FILL] |
-| D7 | Paging provider and on-call roster | RELEASE.md:50-56 shows a PagerDuty-shaped receiver as an example only | Founder / Ops lead | [TO FILL] |
+| D7 | Paging provider and on-call roster | RELEASE.md "Monitoring and paging" describes the webhook secret; the provider is the deployer's choice | Founder / Ops lead | [TO FILL] |
 | D8 | Log retention period | See section 11; the repo gives no figure | Founder / Counsel | [TO FILL] |
 
 ## 1. Host and sizing
@@ -79,16 +79,16 @@ Pick **one** deployment method and use it for upgrades and rollback too (see gap
 ## 5a. Verify HTTPS and ingress (after the stack is up)
 
 - [ ] Verify over the public name: `curl -fsS https://<host>/healthz` and `/api/v1/readyz`; confirm `Secure; HttpOnly; SameSite=Strict` cookies and HSTS on a login response (RELEASE_READINESS.md:85 describes the local equivalent).
-- [ ] `sh infrastructure/nginx/assert-metrics-denied.sh http://127.0.0.1:<nginx bind port>` returns 403/404 for `/metrics` and `/api/v1/metrics` (script default port is 62080, so pass the URL). Repeat through the public hostname with curl: both must be 404.
+- [ ] `sh infrastructure/nginx/assert-metrics-denied.sh "https://$NGINX_PUBLIC_HOST"` returns 404 for `/metrics` and `/api/v1/metrics` (plain HTTP only answers with a 308 redirect, so pass the HTTPS URL).
 - [ ] Real client IP: `/api/` access log lines show real client IPs (DEPLOYMENT.md section 4); read them with `docker compose <files> logs nginx`.
 
 Health checks on the host use `https://$NGINX_PUBLIC_HOST/...`; plain `http://localhost/...` commands in RUNBOOK.md and DEPLOYMENT.md only get the 308 redirect unless `NGINX_HTTP_DEVICE_PUSH=on` serves the terminal paths.
 
 ## 6. Observability overlay
 
-DEPLOYMENT.md does not mention the overlay at all; the procedure is in RELEASE.md:32-60.
+The production alias in RUNBOOK.md already includes the overlay, and the production preflight always loads it; the procedure is in RELEASE.md "Monitoring and paging".
 
-- [ ] Add `-f docker-compose.observability.yml`; Prometheus 127.0.0.1:62900, Alertmanager 127.0.0.1:62903, Grafana 127.0.0.1:62300 (observability.yml:16,31,44). Keep loopback-bound; reach them by SSH tunnel (RELEASE.md:36).
+- [ ] Keep `-f docker-compose.observability.yml` in the alias (the preflight needs it); Prometheus 127.0.0.1:62900, Alertmanager 127.0.0.1:62903, Grafana 127.0.0.1:62300 (observability.yml:16,31,44). Keep loopback-bound; reach them by SSH tunnel (RELEASE.md "Monitoring and paging").
 - [ ] Change the Grafana admin password at first login; compose sets none (observability.yml:40-42, RELEASE.md:36).
 - [ ] Prometheus targets `societyos-api` (api:9464), `prometheus`, `alertmanager` are all `UP` (prometheus.yml:13-22). Rules loaded (alerts.yml: 9 rules).
 
@@ -99,21 +99,21 @@ Alertmanager fails closed: it refuses to start unless the `alertmanager_webhook_
 ### 7.1 Configure
 
 - [ ] Create `alertmanager_webhook_url` (one HTTPS URL, outside Git, mode 600, owner `65534:65534`) pointing at your on-call integration or a relay that accepts Alertmanager webhook payloads; optionally set `ALERTMANAGER_EMAIL_CONFIG_FILE` for email (RELEASE.md "Monitoring and paging"). `OBS_ALERTMANAGER_CONFIG` is no longer read; if the host used it, move its destination into the secret. Store the URL in the secret manager. Check `logs alertmanager` for startup errors. [verify]
-- [ ] Decide whether `warning` alerts (latency, outbox, Redis; alerts.yml:26,50,58) page, ticket or only show locally. With the example route they only reach `local`. Decision: [TO FILL].
-- [ ] Validate: `docker compose <files> exec alertmanager amtool check-config /etc/alertmanager/alertmanager.yml` [verify]; recreate Alertmanager; confirm `up{job="alertmanager"}` is 1.
+- [ ] Decide whether `warning` alerts (latency, outbox, Redis; alerts.yml:26,50,58) page, ticket or only show locally. The shipped route sends only `severity="critical"` to the `on-call` receiver; warnings stay in Alertmanager. Decision: [TO FILL].
+- [ ] Validate: the production preflight runs `alertmanager --check` (config, HTTPS webhook and the critical route to `on-call`); then `sos up -d --no-deps --force-recreate --wait alertmanager` and confirm `up{job="alertmanager"}` is 1.
 - [ ] On-call roster, escalation (primary, secondary) and acknowledge-within target: [TO FILL] (Ops lead). Link RUNBOOK.md "First five minutes" from the page text.
 
 ### 7.2 Test-fire (required evidence, use template B)
 
 1. Announce the exercise to the on-call person; real pager integrations will really ring.
-2. Synthetic alert through the real route: `docker compose <files> exec alertmanager amtool alert add TestPage severity=critical --annotation=summary="TEST PAGE, ignore" --alertmanager.url=http://127.0.0.1:9093` [verify]. Expect delivery after `group_wait` (30 s in the shipped route; use the value in your private config). Record the send time and the time the named human received and acknowledged it.
-3. Let it resolve and confirm the resolved notification arrives if `send_resolved` is enabled. amtool has no resolve command; give the test alert an end time with `--end=<RFC3339 time>` on `alert add` or wait out the resolve timeout. [verify]
-4. End-to-end rule path: in a window before go-live, stop the API (`stop api`) for more than 1 minute; `SocietyOSApiDown` fires after `for: 1m` (alerts.yml:5-7) and must page. Restart the API and confirm it resolves. (The local rehearsal is described at RELEASE.md:60.)
-5. Repeat after every change to the private config and after rotating the integration key.
+2. Synthetic alert through the real route: `sh infrastructure/scripts/alert-test-fire.sh` on the host (critical alert that expires after three minutes). Expect delivery after the 30 s `group_wait`. Record the send time and the time the named human received and acknowledged it; the script only proves Alertmanager accepted the alert.
+3. Let the alert expire and confirm the resolved notification arrives if your integration supports it. [verify]
+4. End-to-end rule path: in a window before go-live, stop the API (`stop api`) for more than 1 minute; `SocietyOSApiDown` fires after `for: 1m` (alerts.yml:5-7) and must page. Restart the API and confirm it resolves. (The paging drill is described in RELEASE.md "Monitoring and paging".)
+5. Repeat after every change to the webhook secret or email settings and after rotating the integration key.
 
 ### 7.3 Known blind spots (cover them outside the stack)
 
-Monitoring runs on the same host (RELEASE.md:58). Prometheus evaluates every rule, including `SocietyOSAlertmanagerDown` (alerts.yml:67-72), so a dead host, dead Prometheus or full disk pages nobody. alerts.yml has no rules for web/nginx down, disk, backup freshness, certificate expiry or host metrics, and prometheus.yml has no node/container exporter target.
+Monitoring runs on the same host (RELEASE.md "Monitoring and paging"). Prometheus evaluates every rule, including `SocietyOSAlertmanagerDown` (alerts.yml:67-72), so a dead host, dead Prometheus or full disk pages nobody. alerts.yml has no rules for web/nginx down, disk, backup freshness, certificate expiry or host metrics, and prometheus.yml has no node/container exporter target.
 
 - [ ] External uptime check on `https://<host>/healthz` and a second alert path on `/api/v1/readyz` non-200 (DEPLOYMENT.md:440-442). Tool and owner: [TO FILL]. Evidence: a forced failure produced a page.
 - [ ] Dead-man's-switch/heartbeat: an always-firing rule or a heartbeat pinged by cron after each successful backup, which pages when it stops. Not in the repo; [TO FILL].
@@ -275,7 +275,7 @@ Rollback decision:
 ```text
 ALERT TEST-FIRE RECORD
 Date (UTC): ____   Operator: ____   On-call recipient (named human): ____
-Config file location (not its contents): ____   amtool check-config: [ ] PASS [ ] FAIL
+Webhook secret location (not its contents): ____   preflight `alertmanager --check`: [ ] PASS [ ] FAIL
 Routing: critical -> ____ ; warning -> ____ (or local only)
 
 Test 1: synthetic critical alert (TestPage)

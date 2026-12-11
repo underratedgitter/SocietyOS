@@ -44,12 +44,13 @@ reject() {
 }
 reject 'NGINX_PUBLIC_HOST must' NGINX_PUBLIC_HOST=
 reject 'NGINX_PUBLIC_HOST must' NGINX_PUBLIC_HOST=localhost
+reject 'NGINX_HTTP_DEVICE_PUSH must' NGINX_HTTP_DEVICE_PUSH=ON
 reject 'valid PEM certificate' NGINX_TLS_CERT_FILE="$fixture/missing.pem"
 reject 'valid PEM certificate' NGINX_TLS_CERT_FILE="$fixture/junk.pem"
 reject 'valid PEM private key' NGINX_TLS_KEY_FILE="$fixture/junk.pem"
 reject 'do not match' NGINX_TLS_KEY_FILE="$fixture/other.key"
 reject 'does not cover' NGINX_TLS_CERT_FILE="$fixture/other.pem" NGINX_TLS_KEY_FILE="$fixture/other.key"
-echo 'PASS: production preflight rejects a missing host or an unusable certificate'
+echo 'PASS: production preflight rejects a missing host, an invalid device-push value or an unusable certificate'
 
 if ! docker info >/dev/null 2>&1; then
   echo 'SKIP: live HTTPS checks (Docker daemon unavailable)'
