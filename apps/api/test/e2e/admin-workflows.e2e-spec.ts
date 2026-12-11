@@ -79,13 +79,13 @@ describe('Admin workflows (integration)', () => {
       admin.post(`${residents(societyA)}/${approved.id}/approve`).send({}),
       admin.post(`${residents(societyA)}/${approved.id}/approve`).send({}),
     ]);
-    expect(approvals.map((res) => res.status).sort()).toEqual([200, 409]);
+    expect(approvals.map((res) => res.status).sort()).toEqual([201, 409]);
     await request(server).post('/api/v1/auth/login').send({ email: approved.email, password: PASSWORD }).expect(200);
     expect(await owner.residentFlatMembership.findUnique({ where: { flatId_userId: { flatId: flat.id, userId: approved.id } } }))
       .toMatchObject({ relationship: 'FAMILY', endedAt: null });
 
     const reject = `${residents(societyA)}/${rejected.id}/reject`;
-    await admin.post(reject).send({ reason: 'Unit could not be verified' }).expect(200);
+    await admin.post(reject).send({ reason: 'Unit could not be verified' }).expect(201);
     await request(server).post('/api/v1/auth/login').send({ email: rejected.email, password: PASSWORD }).expect(403);
     expect(await owner.residentFlatMembership.count({ where: { userId: rejected.id } })).toBe(0);
     expect(await owner.auditLog.findMany({ where: { societyId: societyA, entityId: { in: [approved.id, rejected.id] }, action: { in: ['RESIDENT_REGISTRATION_APPROVED', 'RESIDENT_REGISTRATION_REJECTED'] } }, orderBy: { createdAt: 'asc' } }))
