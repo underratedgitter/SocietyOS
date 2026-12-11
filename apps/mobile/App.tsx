@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { Header } from './src/components/Header';
 import { AuthProvider, useAuth } from './src/context/AuthContext';
+import { ChangePasswordScreen } from './src/screens/ChangePasswordScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { NoticesScreen } from './src/screens/NoticesScreen';
@@ -41,6 +42,10 @@ function MainNavigator() {
 
   if (!session) {
     return <LoginScreen />;
+  }
+
+  if (session.user.mustChangePassword) {
+    return <ChangePasswordScreen />;
   }
 
   return (

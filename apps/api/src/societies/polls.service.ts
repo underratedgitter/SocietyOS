@@ -47,10 +47,11 @@ export class PollsService {
 
   async listResident(userId: string, societyId: string, flatId: string, query: ListCommunityQueryDto) {
     const audiences = await this.residentAudiences(userId, societyId, flatId);
-    return this.list({ societyId, OR: audiences }, query, userId);
+    return this.list({ societyId, OR: audiences }, query, flatId);
   }
 
-  private async list(where: Prisma.PollWhereInput, query: ListCommunityQueryDto, userId?: string): Promise<CursorPage<PollView>> {
+  /** `flatId` is set for a resident's view: results stay hidden until close, and myChoices is the flat's ballot. */
+  private async list(where: Prisma.PollWhereInput, query: ListCommunityQueryDto, flatId?: string): Promise<CursorPage<PollView>> {
     const limit = query.limit ?? 50;
     const cursor = query.cursor && await this.prisma.poll.findFirst({
       where: { ...where, id: query.cursor },
@@ -72,7 +73,7 @@ export class PollsService {
     const now = new Date();
     const visible = rows.filter((poll) => {
       const status = pollStatus(poll, now);
-      return !userId || status === 'CLOSED' || (status === 'OPEN' && poll.liveResults);
+      return !flatId || status === 'CLOSED' || (status === 'OPEN' && poll.liveResults);
     });
     const [counts, votes] = await Promise.all([
       visible.length ? this.prisma.$queryRaw<{ pollId: string; choice: number; count: number }[]>`
@@ -81,8 +82,8 @@ export class PollsService {
         WHERE poll_id IN (${Prisma.join(visible.map((poll) => Prisma.sql`${poll.id}::uuid`))})
         GROUP BY poll_id, choice
       ` : [],
-      userId && rows.length ? this.prisma.pollVote.findMany({
-        where: { userId, pollId: { in: rows.map((poll) => poll.id) } },
+      flatId && rows.length ? this.prisma.pollVote.findMany({
+        where: { flatId, pollId: { in: rows.map((poll) => poll.id) } },
         select: { pollId: true, choices: true },
       }) : [],
     ]);
@@ -128,10 +129,11 @@ export class PollsService {
       }
 
       const choices = [...dto.choices].sort((a, b) => a - b);
-      const existing = await tx.pollVote.findFirst({ where: { pollId, userId }, select: { id: true } });
+      // One ballot per flat: any member's vote replaces the flat's earlier ballot.
+      const existing = await tx.pollVote.findFirst({ where: { pollId, flatId }, select: { id: true } });
       const ballot = existing
-        ? await tx.pollVote.update({ where: { id: existing.id }, data: { choices } })
-        : await tx.pollVote.create({ data: { pollId, userId, choices } });
+        ? await tx.pollVote.update({ where: { id: existing.id }, data: { choices, userId } })
+        : await tx.pollVote.create({ data: { pollId, flatId, userId, choices } });
       return { choices: ballot.choices };
     });
   }

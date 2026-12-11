@@ -1,10 +1,39 @@
 import { gateCommandOutcomes } from './metrics';
-import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { PrismaService } from './prisma.service';
 import { runWithRlsBypass } from './rls-context';
 import { getEnv } from '../config';
+import { BiometricsService } from '../devices/biometrics.service';
 import { lockBiometricSociety, removeBiometrics } from '../privacy/biometric-privacy';
 import { retentionCutoffs, TOMBSTONE } from '../privacy/privacy-policy';
+
+/** Batches per table per pass. A larger backlog drains over successive 15 s sweeps. */
+const MAX_PURGE_BATCHES = 10;
+
+interface AgedTable {
+  table: string;
+  /** Indexed timestamp the retention window is measured on. */
+  column: string;
+  /** Extra guard so live rows are never purged, however old. */
+  keep?: string;
+  days: (env: ReturnType<typeof getEnv>) => number;
+}
+
+/** Fixed identifiers only: these are interpolated into SQL, never user input. */
+const AGED_TABLES: readonly AgedTable[] = [
+  { table: 'DeviceHealthLog', column: 'recordedAt', days: (env) => env.deviceHealthRetentionDays },
+  { table: 'Notification', column: 'createdAt', keep: `"status" <> 'PENDING'`, days: (env) => env.notificationRetentionDays },
+  { table: 'GateCommand', column: 'issuedAt', keep: `"status" NOT IN ('ISSUED', 'ACKNOWLEDGED')`, days: (env) => env.gateCommandRetentionDays },
+  { table: 'SecurityAlert', column: 'createdAt', days: (env) => env.securityAlertRetentionDays },
+  { table: 'AuditLog', column: 'createdAt', days: (env) => env.auditLogRetentionDays },
+];
+
+/** Postgres has no DELETE ... LIMIT; the subselect bounds the batch and SKIP LOCKED lets replicas share it. */
+function purgeBatchSql({ table, column, keep }: AgedTable): string {
+  return `DELETE FROM "${table}" WHERE id IN (
+    SELECT id FROM "${table}" WHERE "${column}" < $1${keep ? ` AND ${keep}` : ''}
+    ORDER BY "${column}" LIMIT $2 FOR UPDATE SKIP LOCKED)`;
+}
 
 /**
  * Small, bounded maintenance loop for a pilot deployment. It never opens a
@@ -20,7 +49,10 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
   private current: Promise<void> | null = null;
   private next: Promise<void> | null = null;
 
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly biometrics?: BiometricsService,
+  ) {}
 
   onModuleInit(): void {
     this.timer = setInterval(() => void this.sweep(), 15_000);
@@ -81,18 +113,11 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
         data: { status: 'EXPIRED' },
       });
 
-      const exhausted = await this.prisma.visitorPass.findMany({
-        where: { status: 'ACTIVE' },
-        select: { id: true, usedCount: true, maxUses: true },
-        take: 500,
-      });
-      const exhaustedIds = exhausted.filter((pass) => pass.usedCount >= pass.maxUses).map((pass) => pass.id);
-      if (exhaustedIds.length > 0) {
-        await this.prisma.visitorPass.updateMany({
-          where: { id: { in: exhaustedIds }, status: 'ACTIVE' },
-          data: { status: 'EXHAUSTED' },
-        });
-      }
+      // Prisma cannot compare two columns in updateMany, so this one is raw SQL.
+      await this.prisma.$executeRaw`
+        UPDATE "VisitorPass" SET status = 'EXHAUSTED'
+        WHERE status = 'ACTIVE' AND "usedCount" >= "maxUses"
+      `;
       const env = getEnv();
       const cutoffs = retentionCutoffs(now, env);
 
@@ -216,11 +241,14 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
           await lockBiometricSociety(tx, societyId);
           await removeBiometrics(tx, societyId, userId, now);
         });
+        // The gate matches templates from memory; drop them only once the deletion is committed.
+        this.biometrics?.evictUser(societyId, userId);
       }
 
       // Remove PIN and QR pass link from notifications older than 24 hours (no plaintext credentials).
       // One set-based statement: a capped, unfiltered batch re-read the same rows every sweep
-      // and never reached older notifications that still held a PIN.
+      // and never reached older notifications that still held a PIN. The "payload ? ..." predicate
+      // must stay identical to the partial index Notification_credential_scrub_idx.
       const notifCutoff = new Date(now.getTime() - 24 * 3600 * 1000);
       await this.prisma.$executeRaw`
         UPDATE "Notification" SET payload = payload - 'pin' - 'passUrl'
@@ -228,6 +256,25 @@ export class MaintenanceService implements OnModuleInit, OnModuleDestroy {
           AND (payload ? 'pin' OR payload ? 'passUrl')`;
     } catch (error) {
       this.logger.warn(`Maintenance sweep failed: ${String(error)}`);
+    }
+    await this.purgeAgedRows(new Date());
+  }
+
+  /** Age-based retention of append-only tables. Own error handling: it must not stall, or be stalled by, expiry work. */
+  private async purgeAgedRows(now: Date): Promise<void> {
+    const env = getEnv();
+    for (const spec of AGED_TABLES) {
+      const days = spec.days(env);
+      if (days === 0) continue; // 0 keeps the rows forever
+      const cutoff = new Date(now.getTime() - days * 86_400_000);
+      try {
+        for (let batch = 0; batch < MAX_PURGE_BATCHES; batch += 1) {
+          const deleted = await this.prisma.$executeRawUnsafe(purgeBatchSql(spec), cutoff, env.retentionDeleteBatchSize);
+          if (deleted < env.retentionDeleteBatchSize) break;
+        }
+      } catch (error) {
+        this.logger.warn(`Retention purge of ${spec.table} failed: ${String(error)}`);
+      }
     }
   }
 }

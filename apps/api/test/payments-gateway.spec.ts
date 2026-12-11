@@ -507,15 +507,25 @@ describe('Online Payment Gateway Integration Suite (Razorpay, Stripe & Webhooks)
       // Signature header with multiple v1 signatures
       const nowSec = Math.floor(Date.now() / 1000);
       const secret = 'whsec_test_secret_12345';
-      process.env.STRIPE_WEBHOOK_SECRET = secret;
+      // The environment is cached after first use, so the secret has to be injected through getEnv.
+      const envSpy = jest.spyOn(configModule, 'getEnv').mockReturnValue({ ...configModule.getEnv(), stripeWebhookSecret: secret });
 
-      const validSig = createHmac('sha256', secret).update(`${nowSec}.${payload}`).digest('hex');
-      const sigHeader = `t=${nowSec},v1=old_rolled_signature,v1=${validSig}`;
+      try {
+        const validSig = createHmac('sha256', secret).update(`${nowSec}.${payload}`).digest('hex');
+        const sigHeader = `t=${nowSec},v1=old_rolled_signature,v1=${validSig}`;
 
-      const result = await service.handleStripeWebhook(payload, sigHeader);
-      expect(result.received).toBe(true);
-      expect(mockPrisma.maintenanceInvoice.update).toHaveBeenCalled();
-      delete process.env.STRIPE_WEBHOOK_SECRET;
+        const result = await service.handleStripeWebhook(payload, sigHeader);
+        expect(result.received).toBe(true);
+        expect(mockPrisma.maintenanceInvoice.update).toHaveBeenCalled();
+
+        mockPrisma.maintenanceInvoice.update.mockClear();
+        await expect(
+          service.handleStripeWebhook(payload, `t=${nowSec},v1=old_rolled_signature,v1=another_stale_signature`),
+        ).rejects.toMatchObject({ response: expect.objectContaining({ code: 'INVALID_WEBHOOK_SIGNATURE' }) });
+        expect(mockPrisma.maintenanceInvoice.update).not.toHaveBeenCalled();
+      } finally {
+        envSpy.mockRestore();
+      }
     });
 
     test('safely ignores webhook for cancelled invoice without failing', async () => {
@@ -1008,6 +1018,108 @@ describe('Online Payment Gateway Integration Suite (Razorpay, Stripe & Webhooks)
       await withEnv({ paymentsMockMode: true, isProduction: true }, async () => {
         await expect(service.handleStripeWebhook('{}')).rejects.toMatchObject(notConfigured);
       });
+    });
+  });
+
+  describe('Webhook signature verification when secrets are configured', () => {
+    const RZP_SECRET = 'rzp_whsec_test';
+    const STRIPE_SECRET = 'whsec_stripe_test';
+    const invoice = {
+      id: INVOICE_ID,
+      societyId: SOCIETY_ID,
+      flatId: FLAT_ID,
+      title: 'Maintenance',
+      amount: 5000,
+      status: 'PENDING',
+      gatewayOrderId: null,
+      flat: { id: FLAT_ID, flatNumber: '101', building: { name: 'Tower A' } },
+    };
+    const rzpBody = JSON.stringify({
+      event: 'order.paid',
+      payload: {
+        order: { entity: { id: 'order_1', amount: 500000, currency: 'INR', notes: { invoiceId: INVOICE_ID } } },
+        payment: { entity: { id: 'pay_1', amount: 500000, currency: 'INR' } },
+      },
+    });
+    const stripeBody = JSON.stringify({
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_1', amount: 500000, currency: 'inr', metadata: { invoiceId: INVOICE_ID } } },
+    });
+    const rzpSig = (body: string, secret = RZP_SECRET) => createHmac('sha256', secret).update(body).digest('hex');
+    const stripeSig = (body: string, t: number, secret = STRIPE_SECRET) =>
+      `t=${t},v1=${createHmac('sha256', secret).update(`${t}.${body}`).digest('hex')}`;
+    const nowSec = () => Math.floor(Date.now() / 1000);
+
+    let envSpy: jest.SpyInstance;
+    beforeEach(() => {
+      envSpy = jest.spyOn(configModule, 'getEnv').mockReturnValue({
+        ...configModule.getEnv(),
+        razorpayWebhookSecret: RZP_SECRET,
+        stripeWebhookSecret: STRIPE_SECRET,
+      });
+      mockPrisma.maintenanceInvoice.findUnique.mockResolvedValue(invoice);
+      mockPrisma.maintenanceInvoice.findFirst.mockResolvedValue(invoice);
+      mockPrisma.maintenanceInvoice.update.mockResolvedValue({ ...invoice, status: 'PAID' });
+    });
+    afterEach(() => envSpy.mockRestore());
+
+    const rejects = (call: Promise<unknown>, code: string) =>
+      expect(call).rejects.toMatchObject({ response: expect.objectContaining({ code }) });
+
+    test('settles a Razorpay webhook that carries the correct signature', async () => {
+      await expect(service.handleRazorpayWebhook(Buffer.from(rzpBody), rzpSig(rzpBody))).resolves.toMatchObject({ received: true });
+      expect(mockPrisma.maintenanceInvoice.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ status: 'PAID' }) }),
+      );
+    });
+
+    test.each([
+      ['no signature header', undefined, 'MISSING_WEBHOOK_SIGNATURE'],
+      ['a signature made with another secret', rzpSig(rzpBody, 'someone_elses_secret'), 'INVALID_WEBHOOK_SIGNATURE'],
+      ['a truncated signature', rzpSig(rzpBody).slice(0, 32), 'INVALID_WEBHOOK_SIGNATURE'],
+    ])('rejects a Razorpay webhook with %s without settling', async (_label, header, code) => {
+      await rejects(service.handleRazorpayWebhook(rzpBody, header), code);
+      expect(mockPrisma.maintenanceInvoice.update).not.toHaveBeenCalled();
+    });
+
+    test('rejects a Razorpay webhook whose body was altered after signing', async () => {
+      const tampered = rzpBody.replace('500000', '1');
+      await rejects(service.handleRazorpayWebhook(tampered, rzpSig(rzpBody)), 'INVALID_WEBHOOK_SIGNATURE');
+      expect(mockPrisma.maintenanceInvoice.update).not.toHaveBeenCalled();
+    });
+
+    test('settles a Stripe webhook signed just inside the five-minute tolerance', async () => {
+      await expect(service.handleStripeWebhook(stripeBody, stripeSig(stripeBody, nowSec() - 290))).resolves.toMatchObject({ received: true });
+      expect(mockPrisma.maintenanceInvoice.update).toHaveBeenCalled();
+    });
+
+    test('rejects a Stripe webhook with a valid signature that is too old or too far in the future', async () => {
+      await rejects(service.handleStripeWebhook(stripeBody, stripeSig(stripeBody, nowSec() - 400)), 'WEBHOOK_TIMESTAMP_EXPIRED');
+      await rejects(service.handleStripeWebhook(stripeBody, stripeSig(stripeBody, nowSec() + 400)), 'WEBHOOK_TIMESTAMP_EXPIRED');
+      expect(mockPrisma.maintenanceInvoice.update).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      ['no header', undefined, 'MISSING_WEBHOOK_SIGNATURE'],
+      ['no timestamp', 'v1=abcdef', 'INVALID_WEBHOOK_SIGNATURE'],
+      ['no v1 signature', `t=${Math.floor(Date.now() / 1000)}`, 'INVALID_WEBHOOK_SIGNATURE'],
+      ['a non-numeric timestamp', 't=yesterday,v1=abcdef', 'WEBHOOK_TIMESTAMP_EXPIRED'],
+    ])('rejects a Stripe webhook with %s', async (_label, header, code) => {
+      await rejects(service.handleStripeWebhook(stripeBody, header), code);
+      expect(mockPrisma.maintenanceInvoice.update).not.toHaveBeenCalled();
+    });
+
+    test('rejects a Stripe webhook signed with another secret or over a different body', async () => {
+      await rejects(service.handleStripeWebhook(stripeBody, stripeSig(stripeBody, nowSec(), 'other')), 'INVALID_WEBHOOK_SIGNATURE');
+      const header = stripeSig(stripeBody, nowSec());
+      await rejects(service.handleStripeWebhook(stripeBody.replace('500000', '1'), header), 'INVALID_WEBHOOK_SIGNATURE');
+      expect(mockPrisma.maintenanceInvoice.update).not.toHaveBeenCalled();
+    });
+
+    test('rejects signed webhooks whose body is not JSON', async () => {
+      const body = 'not json';
+      await rejects(service.handleRazorpayWebhook(body, rzpSig(body)), 'INVALID_PAYLOAD');
+      await rejects(service.handleStripeWebhook(body, stripeSig(body, nowSec())), 'INVALID_PAYLOAD');
     });
   });
 });

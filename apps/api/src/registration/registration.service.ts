@@ -144,6 +144,9 @@ export class RegistrationService {
           societyId: dto.societyId,
           role: 'RESIDENT',
           status: 'PENDING_APPROVAL',
+          // Recorded so an administrator can approve the flat the resident asked for.
+          requestedFlatId: dto.flatId ?? null,
+          requestedRelationship: dto.flatId ? dto.relationship ?? 'FAMILY' : null,
         },
       });
 
@@ -179,7 +182,7 @@ export class RegistrationService {
       flat: flatInfo
         ? {
             ...flatInfo,
-            relationship: dto.relationship || 'FAMILY',
+            relationship: dto.relationship ?? 'FAMILY',
           }
         : undefined,
     };
@@ -269,6 +272,7 @@ export class RegistrationService {
 
     const maxUses = dto.category === 'RELATIVE' ? Math.min(policy.maxUsesPerPass, 5) : 1;
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- assigned in the retry loop below; the shape is the created pass
     let pass: any;
 
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -351,8 +355,8 @@ export class RegistrationService {
           return created;
         });
         break;
-      } catch (err: any) {
-        if (err?.code === 'P2002' && attempt < 4) {
+      } catch (err) {
+        if ((err as { code?: string }).code === 'P2002' && attempt < 4) {
           continue;
         }
         throw err;

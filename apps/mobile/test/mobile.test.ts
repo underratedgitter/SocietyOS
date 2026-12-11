@@ -673,6 +673,8 @@ describe('Mobile session expiry propagation', () => {
   test('only auth rejections end the session; outages and server errors keep it', () => {
     assert.equal(isSessionRejected(new ApiError('INVALID_SESSION', 'x', 401)), true);
     assert.equal(isSessionRejected(new ApiError('FORBIDDEN', 'x', 403)), true);
+    assert.equal(isSessionRejected(new ApiError('ACCOUNT_DISABLED', 'x', 403)), true);
+    assert.equal(isSessionRejected(new ApiError('PASSWORD_CHANGE_REQUIRED', 'x', 403)), false);
     assert.equal(isSessionRejected(new ApiError('HTTP_502', 'x', 502)), false);
     assert.equal(isSessionRejected(new ApiError('HTTP_500', 'x', 500)), false);
     assert.equal(isSessionRejected(new ApiError('NETWORK_ERROR', 'x', 0)), false);

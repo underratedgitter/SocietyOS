@@ -13,7 +13,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # A release must not ship a commit that never passed CI. CI runs on pushes to main and on pull
+  # requests, so the tagged commit needs a successful run of ci.yml under its SHA.
+  ci-gate:
+    name: Require successful CI for the tagged commit
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check CI result for this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          passed="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&status=success&per_page=1" --jq '.total_count')"
+          if [[ "$passed" =~ ^[0-9]+$ && "$passed" -ge 1 ]]; then
+            echo "CI succeeded for $GITHUB_SHA."
+          else
+            echo "::error::CI has not succeeded for $GITHUB_SHA. Wait for the CI run on this commit to pass, then re-run this workflow."
+            exit 1
+          fi
+
   publish:
+    needs: ci-gate
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -55,6 +77,9 @@ jobs:
           file: apps/api/Dockerfile
           platforms: linux/amd64
           outputs: type=image,name=${{ steps.release.outputs.namespace }}/societyos-api,push-by-digest=true,name-canonical=true,push=true
+          build-args: |
+            APP_VERSION=${{ steps.release.outputs.version }}
+            APP_GIT_SHA=${{ steps.release.outputs.revision }}
           sbom: true
           provenance: mode=max
           labels: |
@@ -77,12 +102,28 @@ jobs:
             org.opencontainers.image.revision=${{ steps.release.outputs.revision }}
             org.opencontainers.image.version=${{ steps.release.outputs.version }}
 
-      - name: Scan both images for critical vulnerabilities
+      - name: Build edge connector and upload by digest
+        id: edge
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/edge-connector/Dockerfile
+          platforms: linux/amd64
+          outputs: type=image,name=${{ steps.release.outputs.namespace }}/societyos-edge-connector,push-by-digest=true,name-canonical=true,push=true
+          sbom: true
+          provenance: mode=max
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.release.outputs.revision }}
+            org.opencontainers.image.version=${{ steps.release.outputs.version }}
+
+      - name: Scan all images for critical vulnerabilities
         env:
           NAMESPACE: ${{ steps.release.outputs.namespace }}
           API_DIGEST: ${{ steps.api.outputs.digest }}
           WEB_DIGEST: ${{ steps.web.outputs.digest }}
-          # Trivy 0.76.2
+          EDGE_DIGEST: ${{ steps.edge.outputs.digest }}
+          # Trivy 0.76.2 (same pin as .github/workflows/ci.yml)
           TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
         run: |
           scan() {
@@ -95,6 +136,7 @@ jobs:
           result=0
           scan api "$API_DIGEST" || result=1
           scan web "$WEB_DIGEST" || result=1
+          scan edge-connector "$EDGE_DIGEST" || result=1
           exit "$result"
 
       - name: Publish semver and commit tags for scanned digests
@@ -104,6 +146,7 @@ jobs:
           REVISION: ${{ steps.release.outputs.revision }}
           API_DIGEST: ${{ steps.api.outputs.digest }}
           WEB_DIGEST: ${{ steps.web.outputs.digest }}
+          EDGE_DIGEST: ${{ steps.edge.outputs.digest }}
         run: |
           publish() {
             local image="$1" digest="$2"
@@ -112,3 +155,4 @@ jobs:
           }
           publish "${NAMESPACE}/societyos-api" "$API_DIGEST"
           publish "${NAMESPACE}/societyos-web" "$WEB_DIGEST"
+          publish "${NAMESPACE}/societyos-edge-connector" "$EDGE_DIGEST"

@@ -1,5 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Prisma, PrismaClient } from '@prisma/client';
+import { getEnv } from '../config';
 import { getRlsContext, isRlsUuid, RlsContext } from './rls-context';
 
 export interface RlsSettings {
@@ -20,6 +21,14 @@ const RAW_METHODS = new Set<PropertyKey>(['$queryRaw', '$queryRawUnsafe', '$exec
 type Fn = (...args: unknown[]) => unknown;
 type QueryFn = (...args: unknown[]) => Prisma.PrismaPromise<unknown>;
 type TxCallback = (tx: Prisma.TransactionClient) => Promise<unknown>;
+
+/** DATABASE_URL with an explicit pool size and wait; parameters already in the URL are kept. */
+export function withPoolSettings(databaseUrl: string, connectionLimit: number, poolTimeoutSeconds: number): string {
+  const url = new URL(databaseUrl);
+  if (!url.searchParams.has('connection_limit')) url.searchParams.set('connection_limit', String(connectionLimit));
+  if (!url.searchParams.has('pool_timeout')) url.searchParams.set('pool_timeout', String(poolTimeoutSeconds));
+  return url.toString();
+}
 
 /** The values PrismaService writes with set_config, or null when there is no tenant and no bypass. */
 export function rlsSettings(ctx: RlsContext | undefined): RlsSettings | null {
@@ -60,7 +69,10 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   private readonly warned = new Set<string>();
 
   constructor() {
-    super();
+    const env = getEnv();
+    super({
+      datasourceUrl: withPoolSettings(env.databaseUrl, env.databaseConnectionLimit, env.databasePoolTimeoutSeconds),
+    });
     // `this` is the unwrapped client: closures below and methods bound to it run raw queries.
     const delegates = new Map<PropertyKey, object>();
     return new Proxy(this, {

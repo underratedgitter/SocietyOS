@@ -53,12 +53,14 @@ export function QuickRegisterModal({
     } else if (flats.length > 0 && !flatId) {
       setFlatId(flats[0].id);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- flatId is only defaulted here, never a trigger
   }, [selectedFlat, flats]);
 
   useEffect(() => {
     if (accessPoints.length > 0 && selectedGateIds.length === 0) {
       setSelectedGateIds(accessPoints.map((a) => a.id));
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- selectedGateIds is only defaulted once, when the gates load
   }, [accessPoints]);
 
   // Adjust defaults when category changes
@@ -173,12 +175,12 @@ export function QuickRegisterModal({
             onClose();
             return;
           }
-        } catch (relativeErr: any) {
+        } catch (relativeErr) {
           // Fall back to standard createPass ONLY if relative is already registered in directory
           const isDuplicate =
             (relativeErr instanceof ApiError &&
               (relativeErr.code === 'DUPLICATE_RELATIVE' || relativeErr.status === 409)) ||
-            relativeErr?.code === 'DUPLICATE_RELATIVE';
+            (relativeErr as { code?: string } | null)?.code === 'DUPLICATE_RELATIVE';
           if (!isDuplicate) {
             throw relativeErr;
           }

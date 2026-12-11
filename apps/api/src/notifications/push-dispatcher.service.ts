@@ -3,12 +3,13 @@ import { PrismaService } from '../common/prisma.service';
 import { getEnv } from '../config';
 import { validateWebPushEndpoint } from './web-push-endpoint';
 import { maskToken } from './redaction';
+import { NotificationPayload } from './notification-payload';
 
 export interface ExpoPushMessage {
   to: string;
   title: string;
   body: string;
-  data?: Record<string, any>;
+  data?: NotificationPayload;
   sound?: 'default' | null;
   badge?: number;
   channelId?: string;
@@ -18,7 +19,7 @@ export interface SentPushRecord {
   token: string;
   title: string;
   body: string;
-  data?: Record<string, any>;
+  data?: NotificationPayload;
   platform: string;
   timestamp: string;
   ticketId?: string;
@@ -31,7 +32,7 @@ export class PushDispatcherService {
 
   constructor(private readonly prisma: PrismaService) {}
 
-  formatPushPayload(template: string, payload: Record<string, any>): { title: string; body: string } {
+  formatPushPayload(template: string, payload: NotificationPayload): { title: string; body: string } {
     switch (template) {
       case 'VISITOR_ARRIVED': {
         const visitor = payload.visitorName || 'Visitor';
@@ -99,7 +100,7 @@ export class PushDispatcherService {
   async sendToUser(
     userId: string,
     template: string,
-    payload: Record<string, any>,
+    payload: NotificationPayload,
   ): Promise<{ sentCount: number; failedCount: number }> {
     const tokens = await this.prisma.pushDeviceToken.findMany({
       where: { userId },
@@ -248,7 +249,7 @@ export class PushDispatcherService {
     _auth: string | null | undefined,
     title: string,
     body: string,
-    data?: Record<string, any>,
+    data?: NotificationPayload,
   ): Promise<void> {
     const env = getEnv();
     if (env.nodeEnv === 'test' || !env.isProduction || !endpoint) {

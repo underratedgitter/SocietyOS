@@ -138,6 +138,8 @@ directly on the API container.
 | --- | --- | --- |
 | `DATABASE_URL` | yes | PostgreSQL connection string the API serves with. Use the non-owner app role (`postgresql://societyos_app:<password>@postgres:5432/societyos?schema=public`) so [row-level security](RLS.md) applies |
 | `MIGRATION_DATABASE_URL` | recommended | Owner connection string used only by `prisma migrate deploy` at container start (`postgresql://societyos:<password>@postgres:5432/societyos?schema=public`). Must name the same host, database and schema as `DATABASE_URL`. If unset, migrations use `DATABASE_URL` and the API logs a warning: with an owner `DATABASE_URL`, tenant isolation is application-only |
+| `DATABASE_CONNECTION_LIMIT` | no | Prisma connections per API process (1-500); default `10`. Size it so replicas × limit stays under PostgreSQL `max_connections`. A `connection_limit` already in `DATABASE_URL` wins |
+| `DATABASE_POOL_TIMEOUT` | no | Seconds a query waits for a free pooled connection before failing (1-600); default `10`. A `pool_timeout` already in `DATABASE_URL` wins |
 | `WEB_URL` | yes | Public HTTPS origin; used for CORS, cookies and links |
 | `APP_BASE_URL` | no | Base URL in notifications; defaults to `WEB_URL` |
 | `JWT_ACCESS_SECRET` | yes | Signs access tokens (32+ chars) |
@@ -154,10 +156,12 @@ directly on the API container.
 | `CORS_ORIGINS` | no | Extra comma-separated origins; `WEB_URL` is always allowed |
 | `NOTIFICATION_WEBHOOK_URL` / `NOTIFICATION_WEBHOOK_SECRET` | no | Outbound notification delivery |
 | `SMS_PROVIDER` / `TWILIO_*` / `MSG91_*` | no | Automated SMS delivery (`twilio`, `msg91`, or `mock`) |
+| `EMAIL_PROVIDER` / `RESEND_API_KEY` / `EMAIL_FROM` | no | Transactional email such as resident password-set invites (`resend`, or `mock` which only logs) |
 | `WHATSAPP_PROVIDER` / `WHATSAPP_*` | no | WhatsApp Business / Twilio WhatsApp delivery |
 | `EXPO_ACCESS_TOKEN` / `WEB_PUSH_*` | no | Mobile Expo Push and Web Push notification delivery |
 | `RAZORPAY_KEY_ID` / `RAZORPAY_KEY_SECRET` / `RAZORPAY_WEBHOOK_SECRET` | no | Razorpay order creation, signature verification and webhook verification |
 | `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` / `STRIPE_WEBHOOK_SECRET` | no | Stripe payment intent creation & webhook processing |
+| `DEVICE_HEALTH_RETENTION_DAYS` / `NOTIFICATION_RETENTION_DAYS` / `GATE_COMMAND_RETENTION_DAYS` / `SECURITY_ALERT_RETENTION_DAYS` / `AUDIT_LOG_RETENTION_DAYS` / `RETENTION_DELETE_BATCH_SIZE` | no | Age-based purge windows in days (defaults 30 / 90 / 180 / 365 / 365; `0` keeps forever) and rows per delete batch (1000). See [DATA_INVENTORY](DATA_INVENTORY.md) |
 | `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_NAME` | no | Defaults for `dist/cli/bootstrap-admin.js` when flags are omitted |
 
 Configure these outside the secret files.
@@ -341,6 +345,26 @@ Nginx redirects HTTP to the configured HTTPS hostname with a 308 that preserves
 the path and query. It negotiates TLS 1.2 or 1.3 and adds HSTS
 (`max-age=31536000; includeSubDomains`) on HTTPS responses.
 
+### Migrate from a terminator-fronted deployment
+
+Earlier releases published Nginx on `127.0.0.1:80` behind a TLS terminator, tunnel
+or load balancer that forwarded plain HTTP. Nginx now terminates TLS itself and
+does not read `X-Forwarded-For` or `X-Forwarded-Proto` from an upstream. Do
+this before you recreate Nginx on such a host:
+
+1. Remove the terminator from the path to Nginx, or point its public DNS name at
+   the host directly. A same-host terminator must release ports 80 and 443; a
+   tunnel or load balancer must stop forwarding HTTP to Nginx. If it only
+   forwards TCP unchanged, Nginx sees the forwarder's address for every client
+   and they share one per-IP rate limit.
+2. Install the certificate and key at the paths in section 1, export
+   `NGINX_PUBLIC_HOST`, and set `NGINX_HTTP_BIND` and `NGINX_HTTPS_BIND` if
+   the defaults (`0.0.0.0:80` and `0.0.0.0:443`) are wrong for the host.
+3. Run the [preflight](#3-deploy-by-digest), then recreate Nginx.
+
+Skipping step 1 gives an endless 308 redirect between the terminator and Nginx,
+a port clash on 80 or 443, and one shared rate limit for all users.
+
 ### HTTP-only terminals
 
 Some ZKTeco ADMS terminals cannot use TLS and push events to `/iclock/` over
@@ -415,6 +439,13 @@ To stop enforcing row-level security without a schema change, point
 `DATABASE_URL` back at the owner and recreate the API. See
 [RLS rollback](RLS.md#roll-back). On a new cluster, run
 `setup-postgres-app-role.sh` before restoring the dump.
+
+Some migrations create indexes with `CREATE INDEX CONCURRENTLY` so that busy tables
+(`DeviceHealthLog`, `AuditLog`, `Notification`) are not write-locked. Each such migration holds
+exactly one statement, because PostgreSQL rejects `CONCURRENTLY` inside a transaction. If a build is
+interrupted it leaves an `INVALID` index and `IF NOT EXISTS` will skip it: find it with
+`SELECT indexrelid::regclass FROM pg_index WHERE NOT indisvalid;`, `DROP INDEX CONCURRENTLY` it and
+re-run `prisma migrate deploy`.
 
 ## 7. Health and logs
 
