@@ -409,13 +409,11 @@ describeWithBroker('MQTT signed command protocol (integration)', () => {
     const outcomes = audits.map((audit) => (audit.meta as { outcome: string }).outcome);
     expect(outcomes).not.toContain('UNAUTHENTICATED');
     expect(outcomes).not.toContain('RATE_LIMIT_EXCEEDED');
-    // Authenticated authorization failures land in the society that owns the access point.
-    const refused = audits.filter((audit) => ['FORBIDDEN_ROLE', 'NOT_A_MEMBER'].includes((audit.meta as { outcome: string }).outcome));
-    expect(refused).toHaveLength(2);
-    expect(refused).toEqual(expect.arrayContaining([
-      expect.objectContaining({ societyId, meta: expect.objectContaining({ outcome: 'FORBIDDEN_ROLE' }) }),
-      expect.objectContaining({ societyId, meta: expect.objectContaining({ outcome: 'NOT_A_MEMBER' }) }),
-    ]));
+    // A member of the access point's society who lacks the role is audited there; a caller from
+    // another society (a foreign access point id) is logged only, never written into that tenant's trail.
+    expect(outcomes).not.toContain('NOT_A_MEMBER');
+    const refused = audits.filter((audit) => (audit.meta as { outcome: string }).outcome === 'FORBIDDEN_ROLE');
+    expect(refused).toEqual([expect.objectContaining({ societyId, meta: expect.objectContaining({ outcome: 'FORBIDDEN_ROLE' }) })]);
   });
 
   it('preserves manual fallback when the controller is unavailable', async () => {

@@ -75,10 +75,15 @@ export class GuardGateOpenFilter extends HttpExceptionFilter {
       this.attemptLogger.warn(`Guard gate open refused (${outcome}) for ${request.user ? `user ${request.user.sub}` : `ip ${request.ip ?? 'unknown'}`}`);
       return super.catch(exception, host);
     }
-    // A failed authorization has no membership; attribute it to the access point's society so
-    // that society's administrators see the probe.
+    // A failed authorization has no membership. Attribute it to the access point's society only
+    // when the caller is an active member there (for example a resident probing the endpoint);
+    // a foreign access point id must not write rows into another tenant's audit trail.
     const societyId = request.membership?.societyId
-      ?? (request.user && accessPointId ? await this.societyOf(accessPointId) : undefined);
+      ?? (request.user && accessPointId ? await this.societyOfMember(request.user.sub, accessPointId) : undefined);
+    if (!request.membership && request.user && accessPointId && !societyId) {
+      this.attemptLogger.warn(`Guard gate open refused (${outcome}) for user ${request.user.sub}: access point is outside their societies`);
+      return super.catch(exception, host);
+    }
     const record = () => this.audit.record({
       societyId,
       actorUserId: request.user?.sub,
@@ -102,11 +107,12 @@ export class GuardGateOpenFilter extends HttpExceptionFilter {
     super.catch(exception, host);
   }
 
-  private async societyOf(accessPointId: string): Promise<string | undefined> {
+  private async societyOfMember(userId: string, accessPointId: string): Promise<string | undefined> {
     const accessPoint = await runWithRlsBypass('TENANT_RESOLVE', () => this.prisma.accessPoint.findUnique({
-      where: { id: accessPointId }, select: { societyId: true },
+      where: { id: accessPointId },
+      select: { societyId: true, society: { select: { memberships: { where: { userId, status: 'ACTIVE' }, select: { id: true } } } } },
     }));
-    return accessPoint?.societyId;
+    return accessPoint?.society.memberships.length ? accessPoint.societyId : undefined;
   }
 }
 
