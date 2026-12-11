@@ -42,7 +42,7 @@ describe('Admin workflows (integration)', () => {
     await login(otherAdmin, USERS.adminB);
     await login(guard, USERS.guardA);
     const flat = await owner.flat.findFirstOrThrow({ where: { building: { societyId: societyA } } });
-    const pending = (societyId: string) => `/api/v1/societies/${societyId}/residents/pending`;
+    const residents = (societyId: string) => `/api/v1/societies/${societyId}/residents`;
     async function register(name: string, phone?: string) {
       const email = `resident-review-${uniqueSuffix()}@example.com`;
       const response = await request(server).post('/api/v1/auth/register').send({
@@ -63,31 +63,30 @@ describe('Admin workflows (integration)', () => {
     });
     await household.post(`/api/v1/flats/${ownFlat.flatId}/members`)
       .send({ name: 'Approved resident', email: approved.email, relationship: 'FAMILY' }).expect(403);
-    await guard.get(pending(societyA)).expect(403);
-    await otherAdmin.get(pending(societyA)).expect(403);
-    const list = await admin.get(pending(societyA)).expect(200);
+    await guard.post(`${residents(societyA)}/${approved.id}/approve`).send({}).expect(403);
+    await otherAdmin.get(residents(societyA)).expect(403);
+    await otherAdmin.post(`${residents(societyA)}/${approved.id}/approve`).send({}).expect(403);
+    const list = await admin.get(residents(societyA)).expect(200);
     expect(list.body).toEqual(expect.arrayContaining([
-      expect.objectContaining({ userId: approved.id, requestedFlat: expect.objectContaining({ id: flat.id }) }),
-      expect.objectContaining({ userId: rejected.id }),
+      expect.objectContaining({ userId: approved.id, status: 'PENDING_APPROVAL', requestedFlat: expect.objectContaining({ id: flat.id }) }),
+      expect.objectContaining({ userId: rejected.id, status: 'PENDING_APPROVAL' }),
     ]));
-    await otherAdmin.post(`${pending(societyB)}/${approved.id}/approve`).expect(404);
+    await otherAdmin.post(`${residents(societyB)}/${approved.id}/approve`).send({}).expect(404);
     const approvals = await Promise.all([
-      admin.post(`${pending(societyA)}/${approved.id}/approve`),
-      admin.post(`${pending(societyA)}/${approved.id}/approve`),
+      admin.post(`${residents(societyA)}/${approved.id}/approve`).send({}),
+      admin.post(`${residents(societyA)}/${approved.id}/approve`).send({}),
     ]);
     expect(approvals.map((res) => res.status).sort()).toEqual([200, 409]);
     await request(server).post('/api/v1/auth/login').send({ email: approved.email, password: PASSWORD }).expect(200);
     expect(await owner.residentFlatMembership.findUnique({ where: { flatId_userId: { flatId: flat.id, userId: approved.id } } }))
       .toMatchObject({ relationship: 'FAMILY', endedAt: null });
 
-    const reject = `${pending(societyA)}/${rejected.id}/reject`;
-    await admin.post(reject).send({ reason: '   ' }).expect(400);
+    const reject = `${residents(societyA)}/${rejected.id}/reject`;
     await admin.post(reject).send({ reason: 'Unit could not be verified' }).expect(200);
     await request(server).post('/api/v1/auth/login').send({ email: rejected.email, password: PASSWORD }).expect(403);
     expect(await owner.residentFlatMembership.count({ where: { userId: rejected.id } })).toBe(0);
-    expect(await owner.auditLog.findMany({ where: { societyId: societyA, entityId: { in: [approved.id, rejected.id] }, action: { in: ['RESIDENT_APPROVED', 'RESIDENT_REJECTED'] } }, orderBy: { createdAt: 'asc' } }))
-      .toMatchObject([{ action: 'RESIDENT_APPROVED', actorRole: 'SOCIETY_ADMIN' }, { action: 'RESIDENT_REJECTED', meta: { reason: 'Unit could not be verified' } }]);
-    expect(await owner.notification.findFirst({ where: { societyId: societyA, userId: rejected.id, template: 'RESIDENT_REJECTED' } })).toMatchObject({ channel: 'SMS' });
+    expect(await owner.auditLog.findMany({ where: { societyId: societyA, entityId: { in: [approved.id, rejected.id] }, action: { in: ['RESIDENT_REGISTRATION_APPROVED', 'RESIDENT_REGISTRATION_REJECTED'] } }, orderBy: { createdAt: 'asc' } }))
+      .toMatchObject([{ action: 'RESIDENT_REGISTRATION_APPROVED', actorRole: 'SOCIETY_ADMIN' }, { action: 'RESIDENT_REGISTRATION_REJECTED', meta: { reason: 'Unit could not be verified' } }]);
   });
 
   it('requires a fresh app TOTP to issue an invite and app TOTP enrollment to use the new account', async () => {

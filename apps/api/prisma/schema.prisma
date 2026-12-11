@@ -159,6 +159,8 @@ model User {
   passwordHash       String
   isPlatformAdmin    Boolean   @default(false)
   mustChangePassword Boolean   @default(false)
+  /// True for CSV-imported accounts whose stored hash is random; cleared when the resident sets a password from an invite.
+  passwordUnset      Boolean   @default(false)
   mfaSecret          String?
   mfaEnrollmentId    String?   @db.Uuid
   mfaLastStep        Int?
@@ -170,6 +172,7 @@ model User {
   memberships    SocietyMembership[]
   flatMemberships ResidentFlatMembership[]
   sessions       Session[]
+  passwordSetTokens PasswordSetToken[]
   notifications  Notification[]
   hostedPasses   VisitorPass[] @relation("VisitorPassHost")
   announcements   Announcement[]
@@ -211,6 +214,20 @@ model PlatformAdminInvite {
   consumedAt   DateTime? @db.Timestamptz(6)
 }
 
+/// Single-use invite to set a first password. Global like Session: only the user id and a SHA-256 digest.
+model PasswordSetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String
+  expiresAt DateTime  @db.Timestamptz(6)
+  usedAt    DateTime? @db.Timestamptz(6)
+  createdAt DateTime  @default(now()) @db.Timestamptz(6)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
 // ---------- Tenancy ----------
 
 model Society {
@@ -247,12 +264,14 @@ model SocietyMembership {
   role      MembershipRole
   status    MembershipStatus @default(ACTIVE)
   createdAt DateTime         @default(now()) @db.Timestamptz(6)
-  requestedFlatId       String?           @db.Uuid
+
+  /// Flat a self-registering resident asked to join. Cleared once an administrator approves or rejects.
+  requestedFlatId       String?          @db.Uuid
   requestedRelationship FlatRelationship?
 
-  society Society @relation(fields: [societyId], references: [id], onDelete: Cascade)
-  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
-  requestedFlat Flat? @relation(fields: [requestedFlatId], references: [id], onDelete: SetNull)
+  society       Society @relation(fields: [societyId], references: [id], onDelete: Cascade)
+  user          User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requestedFlat Flat?   @relation("RequestedFlat", fields: [requestedFlatId], references: [id], onDelete: SetNull)
 
   @@unique([societyId, userId])
   @@index([userId])
@@ -281,11 +300,12 @@ model Flat {
 
   building    Building @relation(fields: [buildingId], references: [id], onDelete: Cascade)
   residents   ResidentFlatMembership[]
+  requestedByMemberships SocietyMembership[] @relation("RequestedFlat")
   passes      VisitorPass[]
   maintenanceTickets MaintenanceTicket[]
   amenityBookings AmenityBooking[]
   maintenanceInvoices MaintenanceInvoice[]
-  residentRegistrationRequests SocietyMembership[]
+  pollVotes   PollVote[]
 
   @@unique([buildingId, flatNumber])
 }
@@ -544,6 +564,7 @@ model GateCommand {
 
   @@index([deviceId, issuedAt])
   @@index([status, expiresAt])
+  @@index([issuedAt])
 }
 
 model DeviceEvent {
@@ -602,6 +623,7 @@ model AuditLog {
   createdAt   DateTime @default(now()) @db.Timestamptz(6)
 
   @@index([societyId, createdAt])
+  @@index([createdAt])
 }
 
 model SecurityAlert {
@@ -614,6 +636,7 @@ model SecurityAlert {
   resolvedAt DateTime? @db.Timestamptz(6)
 
   @@index([societyId, createdAt])
+  @@index([createdAt])
 }
 
 model DeviceHealthLog {
@@ -628,6 +651,7 @@ model DeviceHealthLog {
   device Device @relation(fields: [deviceId], references: [id], onDelete: Cascade)
 
   @@index([deviceId, recordedAt])
+  @@index([recordedAt])
 }
 
 // ---------- Notifications (transactional outbox) ----------
@@ -649,6 +673,7 @@ model Notification {
   user User? @relation(fields: [userId], references: [id])
 
   @@index([status, nextAttemptAt, createdAt])
+  @@index([createdAt])
 }
 
 // ---------- Idempotency ----------
@@ -874,15 +899,20 @@ model PollVote {
   id      String @id @default(uuid()) @db.Uuid
   pollId  String @map("poll_id") @db.Uuid
   userId  String? @map("user_id") @db.Uuid
+  /// One ballot per flat; userId is whoever cast or last changed it. Null only on ballots that
+  /// predate per-flat voting and could not be assigned to a flat.
+  flatId  String? @map("flat_id") @db.Uuid
   choices Int[]
 
   poll Poll @relation(fields: [pollId], references: [id], onDelete: Cascade)
   user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  flat Flat? @relation(fields: [flatId], references: [id], onDelete: SetNull)
 
-  // Partial unique index on (poll_id, user_id) WHERE user_id IS NOT NULL lives in the
+  // Partial unique index on (poll_id, flat_id) WHERE flat_id IS NOT NULL lives in the
   // migration SQL (Prisma cannot express partial indexes without trying to drop them).
   @@index([pollId, userId])
   @@index([userId])
+  @@index([flatId])
   @@map("poll_votes")
 }
 

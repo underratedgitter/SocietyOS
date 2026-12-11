@@ -210,6 +210,17 @@ test('a hardware output fault is reported as a local output error until it clear
   assert.equal(await f.outputError(), false);
 });
 
+test('a reset still releases an emergency hold whose first journal write failed', async (t) => {
+  const f = fixture(t);
+  f.reachable(false);
+  t.mock.method(f.journal, 'recordEmergency', () => { throw new Error('disk full'); }, { times: 1 });
+  await f.controller.emergency(true);
+  assert.deepEqual(f.motions, [`${exit} HOLD_OPEN`, `${exit2} HOLD_OPEN`]);
+  await f.controller.emergency(false);
+  assert.deepEqual(f.motions.slice(2), [`${exit} RELEASE_HOLD`, `${exit2} RELEASE_HOLD`]);
+  assert.equal(f.journal.emergencyHeld(), false);
+});
+
 test('a durable journal reserves use before opening, including across credentials, restart and concurrent requests', async (t) => {
   const f = fixture(t);
   await f.disconnect();

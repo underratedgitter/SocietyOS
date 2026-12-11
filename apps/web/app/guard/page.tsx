@@ -372,22 +372,30 @@ function ConsoleTab({
   const [emergencyActive, setEmergencyActive] = useState(false);
 
   // Gate state on screen must reflect what the server accepted: if the command
-  // fails, the guard has to know the barrier may NOT have moved.
-  async function sendGateCommand(path: '/api/v1/access/emergency-override' | '/api/v1/access/emergency-reset', reason: string): Promise<boolean> {
-    if (!primaryGate?.id) {
+  // fails, the guard has to know the barrier may NOT have moved. An emergency hold or
+  // release applies to every gate of the society, so the command goes to each one.
+  async function sendGateCommand(path: '/api/v1/access/emergency-override' | '/api/v1/access/emergency-reset', reason: string): Promise<{ ok: boolean; anyAccepted: boolean }> {
+    if (!data.accessPoints.length) {
       notify('No gate is configured for this society', true);
-      return false;
+      return { ok: false, anyAccepted: false };
     }
-    try {
-      await apiRequest(path, {
-        method: 'POST',
-        body: JSON.stringify({ accessPointId: primaryGate.id, reason }),
-      });
-      return true;
-    } catch (caught) {
-      notify(`Gate command failed: ${errorMessage(caught)}. Operate the barrier manually.`, true);
-      return false;
-    }
+    const outcomes = await Promise.allSettled(
+      data.accessPoints.map((gate) =>
+        apiRequest(path, {
+          method: 'POST',
+          body: JSON.stringify({ accessPointId: gate.id, reason }),
+        }),
+      ),
+    );
+    const failures = outcomes.flatMap((outcome, index) =>
+      outcome.status === 'rejected' ? [{ gate: data.accessPoints[index], caught: outcome.reason }] : [],
+    );
+    if (!failures.length) return { ok: true, anyAccepted: true };
+    notify(
+      `Gate command failed for ${failures.map(({ gate, caught }) => `${gate.name} (${errorMessage(caught)})`).join('; ')}. Operate those barriers manually.`,
+      true,
+    );
+    return { ok: false, anyAccepted: failures.length < outcomes.length };
   }
 
   async function activateEmergencyHold() {
@@ -397,16 +405,18 @@ function ConsoleTab({
     playEmergencyPulse();
     setEmergencyActive(true);
     setGateVisualState('OPEN');
-    if (await sendGateCommand('/api/v1/access/emergency-override', 'Security guard initiated emergency egress hold')) {
+    const { ok, anyAccepted } = await sendGateCommand('/api/v1/access/emergency-override', 'Security guard initiated emergency egress hold');
+    if (ok) {
       notify('EMERGENCY EGRESS / FIRE RELEASE ACTIVE', true);
-    } else {
+    } else if (!anyAccepted) {
       setEmergencyActive(false);
       setGateVisualState('CLOSED');
     }
+    // Otherwise some gates are held open: keep the hold on screen so the guard can release it.
   }
 
   async function releaseEmergencyHold(reason: string) {
-    if (await sendGateCommand('/api/v1/access/emergency-reset', reason)) {
+    if ((await sendGateCommand('/api/v1/access/emergency-reset', reason)).ok) {
       setEmergencyActive(false);
       setGateVisualState('CLOSED');
       notify('Emergency hold released. Normal access restored.');

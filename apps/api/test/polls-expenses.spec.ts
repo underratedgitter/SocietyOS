@@ -14,8 +14,9 @@ describe('Poll voting', () => {
     flat: { findUnique: jest.fn() },
     societyMembership: { findUnique: jest.fn() },
     residentFlatMembership: { findFirst: jest.fn() },
-    poll: { findFirst: jest.fn() },
-    pollVote: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
+    poll: { findFirst: jest.fn(), findMany: jest.fn() },
+    pollVote: { findFirst: jest.fn(), findMany: jest.fn(), create: jest.fn(), update: jest.fn() },
+    $queryRaw: jest.fn(),
     auditLog: { create: jest.fn() },
     $executeRaw: jest.fn(),
     $transaction: jest.fn(),
@@ -73,17 +74,36 @@ describe('Poll voting', () => {
     expect(db.pollVote.create).not.toHaveBeenCalled();
   });
 
-  it('replaces the ballot under the same poll and resident key', async () => {
+  it('casts one ballot per flat', async () => {
     await vote();
+    expect(db.pollVote.findFirst).toHaveBeenCalledWith({ where: { pollId: 'poll', flatId: 'flat' }, select: { id: true } });
     expect(db.pollVote.create).toHaveBeenCalledWith({
-      data: { pollId: 'poll', userId: 'resident', choices: [1] },
+      data: { pollId: 'poll', flatId: 'flat', userId: 'resident', choices: [1] },
     });
+  });
+
+  it('lets a housemate change the flat ballot instead of adding a second one', async () => {
     db.pollVote.findFirst.mockResolvedValueOnce({ id: 'vote-1' });
-    await service.vote('resident', 'society', 'flat', 'poll', { choices: [0] });
+    await service.vote('housemate', 'society', 'flat', 'poll', { choices: [0] });
+    expect(db.pollVote.create).not.toHaveBeenCalled();
     expect(db.pollVote.update).toHaveBeenCalledWith({
       where: { id: 'vote-1' },
-      data: { choices: [0] },
+      data: { choices: [0], userId: 'housemate' },
     });
+  });
+
+  it('shows a resident the ballot cast for their flat, whoever cast it', async () => {
+    db.poll.findMany.mockResolvedValue([poll]);
+    db.$queryRaw.mockResolvedValue([]);
+    db.pollVote.findMany.mockResolvedValue([{ pollId: 'poll', choices: [1] }]);
+
+    const page = await service.listResident('housemate', 'society', 'flat', {});
+
+    expect(db.pollVote.findMany).toHaveBeenCalledWith({
+      where: { flatId: 'flat', pollId: { in: ['poll'] } },
+      select: { pollId: true, choices: true },
+    });
+    expect(page.items[0].myChoices).toEqual([1]);
   });
 });
 

@@ -40,7 +40,7 @@ test('guard console clears a failed-load banner once a refresh succeeds', async 
     if (overviewCalls === 1) return route.fulfill(json({ code: 'UNAVAILABLE', message: 'Gate service unavailable' }, 503));
     return route.fulfill(
       json({
-        counts: { buildings: 1, flats: 1, residents: 1, activePasses: 0, pendingPasses: 0, devices: 0, onlineDevices: 0, openAlerts: 0, allowedToday: 0, deniedToday: 0 },
+        counts: { buildings: 1, flats: 1, residents: 1, pendingResidents: 0, activePasses: 0, pendingPasses: 0, devices: 0, onlineDevices: 0, openAlerts: 0, allowedToday: 0, deniedToday: 0 },
         recentEvents: [],
         policy: {},
         timezone: 'Asia/Kolkata',

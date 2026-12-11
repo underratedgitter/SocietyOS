@@ -22,6 +22,7 @@ describe('Per-Society PIN Uniqueness & Global QR Lookup', () => {
     credentialsService = new CredentialsService();
     mockRateLimit = {
       hit: jest.fn().mockResolvedValue({ allowed: true, count: 1 }),
+      decrement: jest.fn().mockResolvedValue(undefined),
     };
     mockMqtt = {
       publishCommand: jest.fn().mockResolvedValue(undefined),

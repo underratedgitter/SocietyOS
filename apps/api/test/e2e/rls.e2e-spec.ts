@@ -23,7 +23,7 @@ import { createOwnerPrisma, createTestApp, login, uniqueSuffix, USERS, waitFor }
 const PASSWORD = 'RlsFixture#2026';
 
 /** Tables RLS must not protect: they hold no tenant rows. Anything else must have a policy. */
-const GLOBAL_TABLES = ['IdempotencyRecord', 'OidcIdentity', 'Session', 'User', '_prisma_migrations', 'push_device_tokens'];
+const GLOBAL_TABLES = ['IdempotencyRecord', 'OidcIdentity', 'PasswordSetToken', 'Session', 'User', '_prisma_migrations', 'push_device_tokens'];
 
 interface Tenant {
   societyId: string;

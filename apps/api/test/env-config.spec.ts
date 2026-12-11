@@ -8,6 +8,9 @@ const MANAGED_KEYS = [
   'CREDENTIAL_HMAC_KEY',
   'SMS_PROVIDER',
   'WHATSAPP_PROVIDER',
+  'EMAIL_PROVIDER',
+  'RESEND_API_KEY',
+  'EMAIL_FROM',
   'TWILIO_ACCOUNT_SID',
   'TWILIO_AUTH_TOKEN',
   'TWILIO_FROM_PHONE',
@@ -303,6 +306,22 @@ describe('loadEnv notification provider validation', () => {
     expect(() => loadEnv()).toThrow(
       'TWILIO_AUTH_TOKEN, TWILIO_FROM_PHONE required in production when SMS_PROVIDER=twilio',
     );
+  });
+
+  it('defaults the email provider to the mock and rejects an unknown one', () => {
+    expect(loadEnv().emailProvider).toBe('mock');
+    process.env.EMAIL_PROVIDER = ' Resend ';
+    resetEnvCacheForTests();
+    expect(loadEnv().emailProvider).toBe('resend');
+    process.env.EMAIL_PROVIDER = 'sendgrid';
+    resetEnvCacheForTests();
+    expect(() => loadEnv()).toThrow('EMAIL_PROVIDER must be one of resend, mock');
+  });
+
+  it('fails fast in production when the Resend email provider lacks credentials', () => {
+    useProduction();
+    process.env.EMAIL_PROVIDER = 'resend';
+    expect(() => loadEnv()).toThrow('RESEND_API_KEY, EMAIL_FROM required in production when EMAIL_PROVIDER=resend');
   });
 
   it('fails fast in production when the selected WhatsApp provider lacks credentials', () => {

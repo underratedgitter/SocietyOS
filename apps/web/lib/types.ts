@@ -94,11 +94,6 @@ export interface PassView {
   revokedAt?: string | null;
 }
 
-export interface PassPage {
-  items: PassView[];
-  nextCursor: string | null;
-}
-
 export interface PassWithCredentials {
   pass: PassView;
   credentials: { pin: string; qrToken: string };
@@ -139,6 +134,8 @@ export interface Resident {
   email?: string;
   phone?: string | null;
   status: 'ACTIVE' | 'INVITED' | 'DISABLED' | 'PENDING_APPROVAL';
+  requestedFlat?: { id: string; flatNumber: string; building: string } | null;
+  requestedRelationship?: 'OWNER' | 'TENANT' | 'FAMILY' | null;
   flats: { id: string; flatNumber: string; building: string; relationship: string }[];
 }
 
@@ -199,6 +196,7 @@ export interface Overview {
     buildings: number;
     flats: number;
     residents: number;
+    pendingResidents: number;
     activePasses: number;
     pendingPasses: number;
     devices: number;

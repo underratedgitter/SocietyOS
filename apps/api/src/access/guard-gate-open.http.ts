@@ -8,7 +8,8 @@ import { AuthedRequest, JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { AppException } from '../common/app.exception';
 import { AuditService } from '../common/audit.service';
 import { AuthzService } from '../common/authz.service';
-import { HttpExceptionFilter } from '../common/http-exception.filter';
+import { Response } from 'express';
+import { HttpExceptionFilter, resolveRequestId } from '../common/http-exception.filter';
 import { PrismaService } from '../common/prisma.service';
 import { RateLimitService } from '../common/rate-limit.service';
 import { isRlsUuid, runWithRlsBypass } from '../common/rls-context';
@@ -56,7 +57,7 @@ export class GuardGateOpenFilter extends HttpExceptionFilter {
     private readonly audit: AuditService,
     private readonly prisma: PrismaService,
   ) {
-    super(true);
+    super();
   }
 
   async catch(exception: unknown, host: ArgumentsHost): Promise<void> {
@@ -89,6 +90,15 @@ export class GuardGateOpenFilter extends HttpExceptionFilter {
     });
     if (request.membership) await record();
     else await runWithRlsBypass('GUARD_GATE_OPEN_AUDIT', record);
+    // The shared filter masks every 5xx. These two are expected outcomes whose message tells the
+    // guard to open the gate manually, so they are returned as written.
+    if (exception instanceof AppException && exception.getStatus() >= HttpStatus.INTERNAL_SERVER_ERROR) {
+      const response = host.switchToHttp().getResponse<Response>();
+      const requestId = resolveRequestId(request, response);
+      this.attemptLogger.warn(`Guard gate open failed (${exception.code}) (${requestId})`);
+      if (!response.headersSent) response.status(exception.getStatus()).json({ code: exception.code, message: exception.message, requestId });
+      return;
+    }
     super.catch(exception, host);
   }
 

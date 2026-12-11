@@ -174,28 +174,6 @@ Never exercised by any test or the demo (as far as the files read show): BOOM_BA
 | 5 | Choose Node.js version and gate hardware/firmware for the pilot | [TO FILL: release owner] |
 | 6 | Run Part A on every opening and Part C on site; attach evidence | [TO FILL: qualified installer] |
 
-### Planned fixes in flight (2026-11-30)
-
-Status: **in progress, not merged**. Nothing below is fixed or verified. Keep every gap open until the branch is merged and the evidence this document asks for has been collected. The Part B and Part C expected results above describe the code as read on 2026-11-30; they will change when these branches merge.
-
-| Open item | Branch | What is planned |
-| --- | --- | --- |
-| 1 (actuator and input adapters) | `feat/edge-hardware-adapters` | Modbus TCP and HTTP relay actuation, dry-contact inputs. Still needs bench testing (Part A) and on-site acceptance; no real hardware has been exercised |
-| 2 (fire release) | `feat/edge-hardware-adapters` | Per-point `releaseOnFireAlarm` setting, default off |
-| 3 (alerting), C12 | `fix/edge-alerts` | `SecurityAlert` for edge audit, output, clock and rejected-event errors |
-| 4 (split failure C4; consumed use B23) | `fix/edge-alerts` | MQTT down leads to the offline fallback (changes C4); a pass is not consumed when actuation fails (changes B23). C5 is the cloud-issued OPEN path and is not named in any branch, so it stays open |
-| 5 (Node.js version) | `fix/edge-alerts` | Documentation alignment only. The release owner still chooses the version |
-| 6 (run Part A and C on site) | none | Unchanged; needs the installer |
-
-Related: `feat/guard-open-gate` adds an explicit, audited Open gate button to the guard console. The manual fallback stays, so every guard still needs the gate's manual method (section 2).
-
-**Product decisions (recorded 2026-11-30):**
-
-- The guard console gets an explicit Open gate button; it is audited, and the manual fallback is retained.
-- The per-point fire-release flag (`releaseOnFireAlarm`) defaults to off. Turning it on for any point requires sign-off from a qualified fire-safety professional (open item 2), recorded in section 9. Entry points stay as designed until then.
-
-Before using this sheet on a build that includes any of these branches: re-derive the expected results for B23, B25, C4 and C12 from the merged code, and add rows for the Open gate button (audit record, behaviour when the controller is disabled or offline) and for each enabled adapter and fire-release input.
-
 ## 9. Sign-off
 
 Approved settings recorded in section 2 and 2.1: [ ] yes. Evidence pack reference (photos, video, logs; no secrets): [TO FILL]

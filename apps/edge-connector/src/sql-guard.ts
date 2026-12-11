@@ -61,7 +61,8 @@ export function assertCursorOrderBy(query: string, cursorColumn: string): void {
         break;
       }
       const rem = withoutLiterals.slice(i);
-      if (/^\b(limit|offset|fetch)\b/i.test(rem)) {
+      // A keyword only ends the key at a word boundary: `ts_offset` is a column, not OFFSET.
+      if (!/\w/.test(withoutLiterals[i - 1] ?? '') && /^(limit|offset|fetch)\b/i.test(rem)) {
         end = i;
         break;
       }

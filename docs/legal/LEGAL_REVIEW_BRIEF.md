@@ -89,23 +89,6 @@ Each external provider is optional and selected by env config. In non-production
 | 2.16 | **Staff/guard data** (s.7 employment) | Guards and staff are `User`s with society roles. | Employment basis not documented. | Basis for guard/staff processing and notice to them. |
 | 2.17 | **Terms / liability** | Terms covers entity, accounts, society operations, hardware-safety disclaimer, data rights, governing law (placeholders). | No limitation of liability, fees, IP, termination, or dispute process; no stored Terms acceptance. | Scope of the full Terms of Service and the signed society agreement (distinct from user-facing Terms). |
 
-### Planned fixes in flight (2026-11-30)
-
-Status: **in progress, not merged**. Nothing below is fixed or verified. Keep every gap open until the branch is merged and the evidence this document asks for has been collected. Facts in sections 0 to 2 describe the current repository; update them when a branch merges.
-
-Branches that may change the facts counsel is reviewing, with questions to raise once merged (no conclusions drawn):
-
-| Branch | Planned change | Possible relevance for counsel |
-| --- | --- | --- |
-| `fix/infra-backups-pitr` | Encrypted offsite backups; WAL archiving for PITR; restore to scratch DB | Backup location and processor (sections 0 and 1.2); how long erased data persists in dumps and WAL archives against the erasure and retention rows; cross-border position of the offsite store |
-| `fix/infra-tls-alerting` | Alertmanager webhook and email receiver from secrets | Whether alert payloads or emails carry personal data, and who receives them |
-| `fix/admin-gaps` | Resident approval; platform-admin invite with TOTP; outage backfill | Approval as a step in onboarding residents; platform-admin access to personal data; manual backfill entries that may contain visitor details |
-| `feat/guard-open-gate` | Explicit audited Open gate button | A new audit record that names the acting guard (retention) |
-| `fix/edge-alerts` | SecurityAlerts for edge audit, output, clock and rejected errors | Alert row retention (open item 6 in the checklist) |
-| `feat/edge-hardware-adapters` | Modbus TCP and HTTP relay actuation, dry-contact inputs | Not expected to change personal-data handling; confirm with Eng |
-
-**Product decisions (recorded 2026-11-30):** guards get an explicit, audited Open gate button (manual fallback stays); the per-point fire-release flag defaults to off and needs fire-safety sign-off (not a legal matter); alert paging is a generic webhook plus email receiver.
-
 ## 3. Placeholders to replace
 
 All `[PLACEHOLDER: ...]` text is literal JSX. Replacement values are **[TO FILL]** by the operator unless noted.

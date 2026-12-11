@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto';
-import { Prisma } from '@prisma/client';
+import { MaintenanceInvoice, Prisma } from '@prisma/client';
 import { PrismaService } from '../common/prisma.service';
 import { AuthzService } from '../common/authz.service';
 import { AuditService } from '../common/audit.service';
@@ -279,6 +279,7 @@ export class PaymentsService {
       throw this.notConfigured('Razorpay', 'webhook secret');
     }
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- untrusted webhook JSON, read only through optional chaining
     let payload: any;
     try {
       payload = JSON.parse(rawString);
@@ -303,7 +304,7 @@ export class PaymentsService {
 
       // Find invoice
       if (invoiceId || orderId) await this.scopeToInvoice(invoiceId ? { id: invoiceId } : { gatewayOrderId: orderId });
-      let invoice: any = null;
+      let invoice: MaintenanceInvoice | null = null;
       if (invoiceId) {
         invoice = await this.prisma.maintenanceInvoice.findUnique({ where: { id: invoiceId } });
       } else if (orderId) {
@@ -641,6 +642,7 @@ export class PaymentsService {
       throw this.notConfigured('Stripe', 'webhook secret');
     }
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- untrusted webhook JSON, read only through optional chaining
     let event: any;
     try {
       event = JSON.parse(rawString);
@@ -664,7 +666,7 @@ export class PaymentsService {
       if (invoiceId || paymentIntentId) {
         await this.scopeToInvoice(invoiceId ? { id: invoiceId } : { gatewayOrderId: paymentIntentId });
       }
-      let invoice: any = null;
+      let invoice: MaintenanceInvoice | null = null;
       if (invoiceId) {
         invoice = await this.prisma.maintenanceInvoice.findUnique({ where: { id: invoiceId } });
       } else if (paymentIntentId) {
@@ -759,8 +761,9 @@ export class PaymentsService {
 
       let validPaidById: string | null = null;
       if (params.userId && params.userId !== 'system') {
-        if ((tx as any).user?.findUnique) {
-          const userExists = await (tx as any).user
+        const userDelegate = (tx as Partial<Prisma.TransactionClient>).user;
+        if (userDelegate?.findUnique) {
+          const userExists = await userDelegate
             .findUnique({ where: { id: params.userId }, select: { id: true } })
             .catch(() => null);
           if (userExists) validPaidById = userExists.id;
@@ -818,8 +821,9 @@ export class PaymentsService {
 
       // Determine recipient resident for notifications
       let notifyUserId = validPaidById || params.userId;
-      if (!notifyUserId && (tx as any).residentFlatMembership?.findFirst) {
-        const residentLink = await (tx as any).residentFlatMembership
+      const linkDelegate = (tx as Partial<Prisma.TransactionClient>).residentFlatMembership;
+      if (!notifyUserId && linkDelegate?.findFirst) {
+        const residentLink = await linkDelegate
           .findFirst({
             where: { flatId: fresh.flatId, endedAt: null },
             select: { userId: true },

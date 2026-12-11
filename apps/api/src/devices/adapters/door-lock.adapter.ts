@@ -40,7 +40,7 @@ export class DoorLockAdapter implements GateController {
     this.transition('STOPPED');
   }
 
-  async emergencyOverride(reason: string): Promise<void> {
+  async emergencyOverride(_reason: string): Promise<void> {
     this.fireAlarmTriggered = true;
     this.transition('OPEN');
   }

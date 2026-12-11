@@ -17,6 +17,10 @@ export interface AppEnv {
   isProduction: boolean;
   port: number;
   databaseUrl: string;
+  /** Prisma pool size per API process; a connection_limit already in DATABASE_URL wins. */
+  databaseConnectionLimit: number;
+  /** Seconds a query waits for a free pooled connection before failing. */
+  databasePoolTimeoutSeconds: number;
   migrationDatabaseUrl: string;
   redisUrl?: string;
   oidc?: OidcConfig;
@@ -46,6 +50,9 @@ export interface AppEnv {
   twilioFromPhone?: string;
   msg91AuthKey?: string;
   msg91SenderId?: string;
+  emailProvider: 'resend' | 'mock';
+  resendApiKey?: string;
+  emailFrom?: string;
   whatsappProvider: 'meta' | 'twilio' | 'mock';
   whatsappApiToken?: string;
   whatsappPhoneNumberId?: string;
@@ -66,6 +73,13 @@ export interface AppEnv {
   eventRetentionDays: number;
   expiredSessionRetentionDays: number;
   expiredIdempotencyRetentionDays: number;
+  /** Age-based purge of append-only tables; 0 keeps the rows forever. */
+  deviceHealthRetentionDays: number;
+  notificationRetentionDays: number;
+  gateCommandRetentionDays: number;
+  securityAlertRetentionDays: number;
+  auditLogRetentionDays: number;
+  retentionDeleteBatchSize: number;
   erasureCoolingOffDays: number;
 }
 
@@ -98,6 +112,16 @@ function privacyDays(name: string, fallback: number, minimum: number): number {
   const parsed = Number(raw);
   if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsed) || parsed < minimum || parsed > 36500) {
     fail(`${name} must be an integer between ${minimum} and 36500`);
+  }
+  return parsed;
+}
+
+function boundedInt(name: string, fallback: number, minimum: number, maximum: number): number {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(parsed) || parsed < minimum || parsed > maximum) {
+    fail(`${name} must be an integer between ${minimum} and ${maximum}`);
   }
   return parsed;
 }
@@ -264,7 +288,7 @@ export function loadEnv(): AppEnv {
     for (const name of [
       'POSTGRES_PASSWORD', 'JWT_ACCESS_SECRET', 'CREDENTIAL_HMAC_KEY', 'DEVICE_SECRET_ENC_KEY',
       'MQTT_PASSWORD', 'NOTIFICATION_WEBHOOK_SECRET', 'TWILIO_AUTH_TOKEN', 'MSG91_AUTH_KEY',
-      'WHATSAPP_API_TOKEN', 'EXPO_ACCESS_TOKEN', 'WEB_PUSH_PRIVATE_KEY', 'RAZORPAY_KEY_SECRET',
+      'WHATSAPP_API_TOKEN', 'RESEND_API_KEY', 'EXPO_ACCESS_TOKEN', 'WEB_PUSH_PRIVATE_KEY', 'RAZORPAY_KEY_SECRET',
       'RAZORPAY_WEBHOOK_SECRET', 'STRIPE_SECRET_KEY', 'STRIPE_WEBHOOK_SECRET',
     ]) {
       rejectPlaceholder(name, process.env[name]?.trim());
@@ -363,6 +387,10 @@ export function loadEnv(): AppEnv {
   } else if (smsProvider === 'msg91') {
     requireInProduction(isProduction, 'SMS_PROVIDER=msg91', ['MSG91_AUTH_KEY', 'MSG91_SENDER_ID']);
   }
+  const emailProvider = oneOf('EMAIL_PROVIDER', ['resend', 'mock'] as const, 'mock');
+  if (emailProvider === 'resend') {
+    requireInProduction(isProduction, 'EMAIL_PROVIDER=resend', ['RESEND_API_KEY', 'EMAIL_FROM']);
+  }
   const whatsappProvider = oneOf('WHATSAPP_PROVIDER', ['meta', 'twilio', 'mock'] as const, 'mock');
   if (whatsappProvider === 'meta') {
     requireInProduction(isProduction, 'WHATSAPP_PROVIDER=meta', [
@@ -403,6 +431,8 @@ export function loadEnv(): AppEnv {
     isProduction,
     port: int('API_PORT', 4000),
     databaseUrl,
+    databaseConnectionLimit: boundedInt('DATABASE_CONNECTION_LIMIT', 10, 1, 500),
+    databasePoolTimeoutSeconds: boundedInt('DATABASE_POOL_TIMEOUT', 10, 1, 600),
     migrationDatabaseUrl,
     redisUrl,
     oidc: oidcConfig(isProduction, webUrl, redisUrl),
@@ -432,6 +462,9 @@ export function loadEnv(): AppEnv {
     twilioFromPhone: process.env.TWILIO_FROM_PHONE?.trim() || undefined,
     msg91AuthKey: process.env.MSG91_AUTH_KEY?.trim() || undefined,
     msg91SenderId: process.env.MSG91_SENDER_ID?.trim() || undefined,
+    emailProvider,
+    resendApiKey: process.env.RESEND_API_KEY?.trim() || undefined,
+    emailFrom: process.env.EMAIL_FROM?.trim() || undefined,
     whatsappProvider,
     whatsappApiToken: process.env.WHATSAPP_API_TOKEN?.trim() || undefined,
     whatsappPhoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID?.trim() || undefined,
@@ -452,6 +485,12 @@ export function loadEnv(): AppEnv {
     eventRetentionDays: privacyDays('EVENT_RETENTION_DAYS', 365, 1),
     expiredSessionRetentionDays: privacyDays('EXPIRED_SESSION_RETENTION_DAYS', 7, 0),
     expiredIdempotencyRetentionDays: privacyDays('EXPIRED_IDEMPOTENCY_RETENTION_DAYS', 0, 0),
+    deviceHealthRetentionDays: privacyDays('DEVICE_HEALTH_RETENTION_DAYS', 30, 0),
+    notificationRetentionDays: privacyDays('NOTIFICATION_RETENTION_DAYS', 90, 0),
+    gateCommandRetentionDays: privacyDays('GATE_COMMAND_RETENTION_DAYS', 180, 0),
+    securityAlertRetentionDays: privacyDays('SECURITY_ALERT_RETENTION_DAYS', 365, 0),
+    auditLogRetentionDays: privacyDays('AUDIT_LOG_RETENTION_DAYS', 365, 0),
+    retentionDeleteBatchSize: boundedInt('RETENTION_DELETE_BATCH_SIZE', 1000, 100, 10_000),
     erasureCoolingOffDays: privacyDays('ERASURE_COOLING_OFF_DAYS', 7, 0),
   };
 

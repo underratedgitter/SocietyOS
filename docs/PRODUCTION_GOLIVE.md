@@ -17,8 +17,6 @@ Status as of 2026-11-30: written from a static read of the repo. Nothing here wa
 | D7 | Paging provider and on-call roster | RELEASE.md:50-56 shows a PagerDuty-shaped receiver as an example only | Founder / Ops lead | [TO FILL] |
 | D8 | Log retention period | See section 11; the repo gives no figure | Founder / Counsel | [TO FILL] |
 
-Product decision (2026-11-30): alert paging uses a generic webhook plus email receiver (see "Planned fixes in flight" in section 15). D7 therefore asks for the webhook target and email recipients, not a paging vendor.
-
 ## 1. Host and sizing
 
 Facts from the repo:
@@ -325,21 +323,6 @@ Severity is a release-impact judgement from a static read. Confirmed means visib
 | G18 | Med | Admin MFA needs synchronized clocks (RUNBOOK.md:236-237) | No NTP step in DEPLOYMENT.md | DEPLOYMENT.md:40-46 | Confirmed |
 | G19 | Med | Disk and backup encryption "need deployment-specific evidence" (RELEASE_READINESS.md:12) | Secret files, `postgres_data` and dumps are plaintext on the host disk | DEPLOYMENT.md:55-72; backup-postgres.sh:44-46 | Confirmed |
 | G20 | Low | Docs size 2 vCPU / 4 GB minimum (DEPLOYMENT.md:43) | Container limits sum to 5.0 CPU / 2,944 MB before observability; no production capacity evidence | prod.yml limits; CAPACITY.md:85 | Confirmed |
-
-### Planned fixes in flight (2026-11-30)
-
-Status: **in progress, not merged**. Nothing below is fixed or verified. Keep every gap open until the branch is merged and the evidence this document asks for has been collected.
-
-| Branch | Intended to address | Gaps and sections affected |
-| --- | --- | --- |
-| `fix/infra-tls-alerting` | TLS; Alertmanager webhook and email receiver built from secrets; preflight that fails on a placeholder receiver; alert test-fire script; `sos` alias overlay handling | G1, G2 (re-check once the terminator config lands), G9, G10; sections 3, 5, 5a, 7 and template B |
-| `fix/infra-backups-pitr` | Encrypted offsite backups; WAL archiving for PITR; restore into a scratch database | G3, G5, G8, and the backup half of G19 (host disk and secret-file encryption are not in this branch list); sections 8, 9, 10 |
-
-Gaps with no in-flight branch named: G4, G6, G7, G11 to G18 and G20. G12 (host loss, disk and backup freshness monitoring) in particular stays open. G4, G6 and G7 concern the backup and restore scripts, so re-check them when the backups branch merges.
-
-When a branch merges: re-read the affected sections against the merged files, replace the **[verify]** and illustrative-wrapper text (8.3) with the shipped commands, and still run drills A and B and template B on a real host. A passing branch test is not go-live evidence.
-
-**Product decision (recorded 2026-11-30):** paging is a generic webhook plus email receiver, not a vendor-specific integration. This narrows D7 to choosing the webhook target and the email recipients; provider, roster and escalation remain **[TO FILL]**.
 
 ## 16. Human actions that cannot be done from the repo
 

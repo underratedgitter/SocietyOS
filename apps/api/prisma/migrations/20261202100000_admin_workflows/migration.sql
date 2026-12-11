@@ -1,7 +1,3 @@
-ALTER TABLE "SocietyMembership"
-  ADD COLUMN "requestedFlatId" UUID REFERENCES "Flat"("id") ON DELETE SET NULL ON UPDATE CASCADE,
-  ADD COLUMN "requestedRelationship" "FlatRelationship";
-
 CREATE TABLE "PlatformAdminInvite" (
   "id" UUID NOT NULL PRIMARY KEY,
   "email" TEXT NOT NULL,

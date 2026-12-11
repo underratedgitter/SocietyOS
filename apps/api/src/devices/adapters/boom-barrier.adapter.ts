@@ -59,7 +59,7 @@ export class BoomBarrierAdapter implements GateController {
     this.transition('STOPPED');
   }
 
-  async emergencyOverride(reason: string): Promise<void> {
+  async emergencyOverride(_reason: string): Promise<void> {
     if (this.antiTailgateTimeout) clearTimeout(this.antiTailgateTimeout);
     this.emergency = true;
     this.obstruction = false;
