@@ -32,6 +32,10 @@ if [ "$check_only" = false ]; then
     '' | [Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt])
       fail 'NGINX_PUBLIC_HOST must be set to the public DNS name, not empty or localhost' ;;
   esac
+  case ${NGINX_HTTP_DEVICE_PUSH:-off} in
+    on | off) ;;
+    *) fail 'NGINX_HTTP_DEVICE_PUSH must be exactly on or off (lowercase); any other value stops Nginx at startup' ;;
+  esac
   cert=${NGINX_TLS_CERT_FILE:-infrastructure/docker/secrets/nginx_tls_cert}
   key=${NGINX_TLS_KEY_FILE:-infrastructure/docker/secrets/nginx_tls_key}
   openssl x509 -in "$cert" -noout >/dev/null 2>&1 </dev/null ||
