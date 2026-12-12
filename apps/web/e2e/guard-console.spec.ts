@@ -31,7 +31,7 @@ async function mockGuardConsole(page: Page): Promise<void> {
       }),
     ),
   );
-  await page.route('**/api/v1/societies/s1/overview', (route) =>
+  await page.route('**/api/v1/societies/*/overview', (route) =>
     route.fulfill(
       json({
         counts: { buildings: 1, flats: 1, residents: 1, pendingResidents: 0, activePasses: 0, pendingPasses: 0, devices: 0, onlineDevices: 0, openAlerts: 0, allowedToday: 0, deniedToday: 0 },
@@ -42,12 +42,53 @@ async function mockGuardConsole(page: Page): Promise<void> {
       }),
     ),
   );
-  await page.route('**/api/v1/societies/s1/access-points', (route) => route.fulfill(json(GATES)));
-  await page.route('**/api/v1/societies/s1/devices', (route) => route.fulfill(json([])));
-  await page.route('**/api/v1/societies/s1/access-events**', (route) => route.fulfill(json([])));
-  await page.route('**/api/v1/societies/s1/gate-commands**', (route) => route.fulfill(json([])));
+  await page.route('**/api/v1/societies/*/access-points', (route) => route.fulfill(json(GATES)));
+  await page.route('**/api/v1/societies/*/devices', (route) => route.fulfill(json([])));
+  await page.route('**/api/v1/societies/*/access-events**', (route) => route.fulfill(json([])));
+  await page.route('**/api/v1/societies/*/gate-commands**', (route) => route.fulfill(json([])));
   await page.route('**/api/v1/visitor-passes**', (route) => route.fulfill(json({ items: [], nextCursor: null })));
 }
+
+test('a late poll cannot replace the selected society’s decisions', async ({ page }) => {
+  await mockGuardConsole(page);
+  await page.clock.install();
+  await page.route('**/api/v1/auth/me', route => route.fulfill(json({
+    user: USER, flats: [],
+    memberships: ['s1', 's2'].map(id => ({
+      society: { id, name: id, slug: id, timezone: 'Asia/Kolkata' }, role: 'GUARD', status: 'ACTIVE',
+    })),
+  })));
+  await page.route('**/societies/s2/access-events**', route => route.fulfill(json([{
+    id: 'current', decision: 'DENIED', reasonCode: 'INVALID_CREDENTIAL', requestedAt: new Date().toISOString(),
+  }])));
+  await page.goto('/guard');
+  await expect(page.getByText('0 recorded')).toBeVisible();
+
+  // Hold the next poll open until the browser cancels it.
+  await page.evaluate(() => {
+    const original = window.fetch.bind(window);
+    let polls = 0;
+    window.fetch = (input, init) => {
+      if (!String(input).includes('/societies/s1/access-events')) return original(input, init);
+      const current = ++polls;
+      document.body.dataset.poll = `pending-${current}`;
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          document.body.dataset.poll = `cancelled-${current}`;
+          reject(new DOMException('Cancelled', 'AbortError'));
+        });
+      });
+    };
+  });
+  await page.clock.fastForward(15000);
+  const body = page.locator('body');
+  await expect(body).toHaveAttribute('data-poll', 'pending-1');
+  await page.clock.fastForward(15000);
+  await expect(body).toHaveAttribute('data-poll', 'pending-2');
+  await page.getByLabel('Switch society').selectOption('s2');
+  await expect(body).toHaveAttribute('data-poll', 'cancelled-2');
+  await expect(page.getByText('1 recorded')).toBeVisible();
+});
 
 test('guard console keeps the barrier closed when a credential is denied', async ({ page }) => {
   await mockGuardConsole(page);

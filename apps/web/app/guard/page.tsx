@@ -162,13 +162,23 @@ function GuardWorkspace() {
 
   useEffect(() => {
     if (!societyId) return;
+    let poll: AbortController | undefined;
     const timer = window.setInterval(() => {
-      apiRequest<AccessEvent[]>(`/api/v1/societies/${societyId}/access-events?limit=120`)
-        .then((events) => setData((current) => ({ ...current, events })))
+      // Supersede a stalled request so it cannot block or overwrite newer decisions.
+      poll?.abort();
+      poll = new AbortController();
+      const { signal } = poll;
+      apiRequest<AccessEvent[]>(`/api/v1/societies/${societyId}/access-events?limit=120`, { signal })
+        .then((events) => {
+          if (!signal.aborted) setData((current) => ({ ...current, events }));
+        })
         .catch(() => undefined);
     }, 15000);
-    return () => window.clearInterval(timer);
-  }, [societyId]);
+    return () => {
+      window.clearInterval(timer);
+      poll?.abort();
+    };
+  }, [societyId, refreshKey]);
 
   const activeSociety = societies.find((society) => society.id === societyId);
   const timezone = activeSociety?.timezone || 'Asia/Kolkata';
