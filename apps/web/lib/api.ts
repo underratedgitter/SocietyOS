@@ -37,6 +37,11 @@ export async function refreshSession(): Promise<boolean> {
   return refreshPromise;
 }
 
+/** True when no API answered: a failed connection, or a proxy/gateway error page instead of an API error body. */
+export function isApiUnreachable(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 0 || (error.status >= 500 && error.code.startsWith('HTTP_')));
+}
+
 export interface ApiOptions extends RequestInit {
   skipRefresh?: boolean;
   idempotencyKey?: string;

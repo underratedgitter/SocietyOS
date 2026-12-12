@@ -18,7 +18,7 @@ Use Node.js 22 and pnpm 12.15 to match CI.
 pnpm dev:setup
 ```
 
-`pnpm dev:setup` runs `pnpm preflight`, creates any missing env file from `.env.example` (it never overwrites one), then runs `docker compose up -d --wait`, `pnpm install --frozen-lockfile`, `db:generate`, `db:deploy` and `db:seed`. To do it by hand, follow the [quick start](README.md#quick-start).
+`pnpm dev:setup` runs `pnpm preflight`, creates any missing env file from `.env.example` (it never overwrites one), then runs `docker compose up -d --wait`, `pnpm install --frozen-lockfile`, `db:generate`, `db:deploy`, the RLS app role script (`societyos_app`, development password `societyos_app`) and `db:seed`. The API still connects as the owner until you point `DATABASE_URL` at that role; see [Row-level security](docs/RLS.md). To do it by hand, follow the [quick start](README.md#quick-start).
 
 The root `.env` configures Compose and the web app. The API and Prisma CLI read `apps/api/.env`. Both files are gitignored; never commit real credentials, and keep demo fixtures confined to local and CI environments.
 

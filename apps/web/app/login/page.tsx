@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { ArrowRight, KeyRound, ShieldCheck } from 'lucide-react';
 import { useSession, homeFor } from '@/components/session-provider';
 import { LegalFooter } from '@/components/legal-footer';
 import { Notice, errorMessage } from '@/components/ui';
+import { isApiUnreachable } from '@/lib/api';
 import { beginOidc, loadOidcConfig } from '@/lib/oidc';
 import { MfaStep, type MfaChallenge } from './mfa-step';
 
@@ -33,19 +34,29 @@ export default function LoginPage() {
   }, [loading, session, router]);
 
   const [oidcName, setOidcName] = useState<string>();
-  useEffect(() => {
-    void loadOidcConfig().then((config) => {
+  const [apiUnreachable, setApiUnreachable] = useState(false);
+  const probeApi = useCallback(async () => {
+    try {
+      const config = await loadOidcConfig();
+      setApiUnreachable(false);
       if (config.enabled) setOidcName(config.displayName);
-    }).catch(() => undefined);
+    } catch (caught) {
+      setApiUnreachable(isApiUnreachable(caught));
+    }
   }, []);
+  useEffect(() => {
+    void probeApi();
+  }, [probeApi]);
 
   async function startOidc() {
     setError('');
+    setApiUnreachable(false);
     setSubmitting(true);
     try {
       await beginOidc();
     } catch (caught) {
-      setError(errorMessage(caught));
+      if (isApiUnreachable(caught)) setApiUnreachable(true);
+      else setError(errorMessage(caught));
       setSubmitting(false);
     }
   }
@@ -53,6 +64,7 @@ export default function LoginPage() {
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError('');
+    setApiUnreachable(false);
     setSubmitting(true);
     try {
       const next = await login(email.trim(), password);
@@ -63,7 +75,8 @@ export default function LoginPage() {
       }
       router.replace(next.user.mustChangePassword ? '/change-password' : homeFor(next));
     } catch (caught) {
-      setError(errorMessage(caught));
+      if (isApiUnreachable(caught)) setApiUnreachable(true);
+      else setError(errorMessage(caught));
     } finally {
       setSubmitting(false);
     }
@@ -122,6 +135,21 @@ export default function LoginPage() {
             <p className="login-form-sub">Use your society account. Access follows your role and flat.</p>
 
             <form onSubmit={onSubmit} className="stack" noValidate>
+              {apiUnreachable ? (
+                <div role="alert">
+                  <Notice danger>
+                    <div>
+                      <strong>API unreachable.</strong> SocietyOS could not reach its API, so sign-in will not work yet.
+                      Check that the API is running (local development: <code>pnpm dev:api</code>), then retry.
+                      <div style={{ marginTop: 8 }}>
+                        <button className="btn btn-small" type="button" onClick={() => void probeApi()}>
+                          Retry
+                        </button>
+                      </div>
+                    </div>
+                  </Notice>
+                </div>
+              ) : null}
               {error ? <Notice danger>{error}</Notice> : null}
               <div className="field">
                 <label className="label" htmlFor="email">

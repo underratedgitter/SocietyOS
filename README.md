@@ -115,6 +115,8 @@ pnpm dev:api     # terminal 1
 pnpm dev:web     # terminal 2
 ```
 
+`pnpm dev:setup` also creates the non-owner `societyos_app` role that [row-level security](docs/RLS.md) applies to (development password `societyos_app`). The API keeps connecting as the owner until you set `DATABASE_URL` to that role.
+
 `pnpm preflight` runs only the checks (Node, pnpm, Docker daemon, busy ports, env files) and prints a fix for each problem. To run the steps yourself instead:
 
 ```bash
@@ -129,6 +131,7 @@ cp .env.example apps/api/.env          # Prisma CLI + API
 pnpm install
 pnpm --filter @societyos/api db:generate
 pnpm --filter @societyos/api db:deploy
+printf 'societyos_app\n' | COMPOSE_FILE=docker-compose.yml sh infrastructure/scripts/setup-postgres-app-role.sh   # RLS app role
 pnpm db:seed
 
 # 4. Run the API and web app in separate terminals

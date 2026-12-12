@@ -136,6 +136,19 @@ export async function runPreflight(root) {
   ];
 }
 
+/**
+ * Creates the non-owner role the API connects as so row-level security applies (docs/RLS.md).
+ * The password is a development value for the loopback-only Compose database, like the owner's, and
+ * reaches the script on stdin so it never appears in a process argument.
+ */
+export const APP_ROLE_STEP = {
+  name: 'Create the RLS app role',
+  command: 'sh',
+  args: ['infrastructure/scripts/setup-postgres-app-role.sh'],
+  env: { COMPOSE_FILE: 'docker-compose.yml' },
+  input: 'societyos_app\n',
+};
+
 /** Runs steps in order and stops at the first failure so the developer sees exactly where it broke. */
 export async function runSteps(steps, run) {
   for (const step of steps) {

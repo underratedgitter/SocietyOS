@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import {
+  APP_ROLE_STEP,
   checkDocker,
   checkEnvFiles,
   checkNode,
@@ -93,4 +96,22 @@ test('runSteps stops at the first failing step and reports it', async () => {
 test('formatResult shows the fix under a failing check', () => {
   assert.equal(formatResult({ status: 'ok', label: 'Node.js v22' }), '[ok  ] Node.js v22');
   assert.match(formatResult({ status: 'fail', label: 'x', fix: 'do y' }), /^\[FAIL\] x\n\s+-> do y$/);
+});
+
+test('the RLS app role step runs the repo script against the dev Compose stack without a password argument', () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+  assert.equal(APP_ROLE_STEP.command, 'sh');
+  assert.deepEqual(APP_ROLE_STEP.args, ['infrastructure/scripts/setup-postgres-app-role.sh']);
+  assert.equal(APP_ROLE_STEP.env.COMPOSE_FILE, 'docker-compose.yml');
+  assert.ok(!APP_ROLE_STEP.args.join(' ').includes(APP_ROLE_STEP.input.trim()));
+
+  // DRY_RUN makes the script validate its input and stop before it needs Docker.
+  const result = spawnSync(APP_ROLE_STEP.command, APP_ROLE_STEP.args, {
+    cwd: root,
+    input: APP_ROLE_STEP.input,
+    env: { ...process.env, ...APP_ROLE_STEP.env, DRY_RUN: 'true' },
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Would configure role societyos_app in the postgres service of docker-compose\.yml/);
 });

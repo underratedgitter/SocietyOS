@@ -10,7 +10,10 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 - `pnpm dev:setup` sets up a local environment in one command, and `pnpm preflight` checks Node,
   pnpm, the Docker daemon, busy ports and env files with a fix for each problem. The API now says
-  how to create `apps/api/.env` when `DATABASE_URL` is missing.
+  how to create `apps/api/.env` when `DATABASE_URL` is missing. It also creates the non-owner
+  `societyos_app` role for row-level security.
+- The web login page shows an "API unreachable" state with a Retry button when the API cannot be
+  reached, instead of failing silently or blaming the credentials.
 
 - Residents created by a CSV import can now sign in. Approving one queues an invite (email, and
   SMS when they have a phone) with a single-use link that expires after 48 hours.
@@ -20,6 +23,7 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Changed
 
+- API unit tests no longer read a local `apps/api/.env`, so `pnpm test` passes on a clean clone.
 - Upgrade notes for the Nginx TLS and Alertmanager changes (terminator reconfiguration, HTTP-only
   terminals, fail-closed paging, preflight overlay) are in `docs/RELEASE.md`.
 - The EMAIL channel of the notification outbox now sends through Resend when
