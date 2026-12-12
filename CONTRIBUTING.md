@@ -15,14 +15,10 @@ SocietyOS controls physical gate access. A change that looks harmless in a brows
 Use Node.js 22 and pnpm 12.15 to match CI.
 
 ```bash
-docker compose up -d
-cp .env.example .env
-cp .env.example apps/api/.env
-pnpm install --frozen-lockfile
-pnpm --filter @societyos/api db:generate
-pnpm --filter @societyos/api db:deploy
-pnpm db:seed
+pnpm dev:setup
 ```
+
+`pnpm dev:setup` runs `pnpm preflight`, creates any missing env file from `.env.example` (it never overwrites one), then runs `docker compose up -d --wait`, `pnpm install --frozen-lockfile`, `db:generate`, `db:deploy` and `db:seed`. To do it by hand, follow the [quick start](README.md#quick-start).
 
 The root `.env` configures Compose and the web app. The API and Prisma CLI read `apps/api/.env`. Both files are gitignored; never commit real credentials, and keep demo fixtures confined to local and CI environments.
 
@@ -36,6 +32,7 @@ Run the checks that cover your change, then the full set before review.
 | --- | --- | --- |
 | Lint | `pnpm lint` | Workspace ESLint rules. |
 | Docs links | `pnpm docs:check` | Every relative Markdown link and heading anchor resolves. |
+| Setup scripts | `pnpm test:scripts` | Preflight and `dev:setup` helpers. |
 | Types | `pnpm typecheck` | All workspaces, no emit. |
 | Unit tests | `pnpm test` | API, mobile and edge connector. |
 | Integration | `pnpm --filter @societyos/api test:e2e` | Real `AppModule` against PostgreSQL; migrates and seeds as needed. |

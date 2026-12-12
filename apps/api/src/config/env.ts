@@ -276,7 +276,13 @@ export function loadEnv(): AppEnv {
   const isProduction = nodeEnv === 'production';
   const webUrl = httpUrl('WEB_URL', 'http://localhost:3000', isProduction);
   const appBaseUrl = httpUrl('APP_BASE_URL', webUrl, isProduction);
-  const databaseUrl = str('DATABASE_URL');
+  const databaseUrl =
+    process.env.DATABASE_URL?.trim() ||
+    fail(
+      isProduction
+        ? 'DATABASE_URL is required'
+        : 'DATABASE_URL is required. Create the environment file with: cp .env.example apps/api/.env',
+    );
   const configuredMigrationDatabaseUrl = process.env.MIGRATION_DATABASE_URL?.trim() || undefined;
   const migrationDatabaseUrl = configuredMigrationDatabaseUrl ?? databaseUrl;
   const redisUrl = process.env.REDIS_URL?.trim() || undefined;

@@ -107,9 +107,19 @@ flowchart LR
 
 **Prerequisites:** Node.js 22+, pnpm 12.15 (`corepack enable`), Docker Desktop.
 
+Docker Desktop must be running. One command checks your machine, creates the env files, starts the infrastructure, installs dependencies, applies migrations and seeds the demo data. It is safe to re-run:
+
 ```bash
-# 1. Start PostgreSQL, Redis and Mosquitto
-docker compose up -d
+pnpm dev:setup
+pnpm dev:api     # terminal 1
+pnpm dev:web     # terminal 2
+```
+
+`pnpm preflight` runs only the checks (Node, pnpm, Docker daemon, busy ports, env files) and prints a fix for each problem. To run the steps yourself instead:
+
+```bash
+# 1. Start PostgreSQL, Redis and Mosquitto, and wait until they are healthy
+docker compose up -d --wait
 
 # 2. Environment
 cp .env.example .env                   # Compose + web
@@ -126,7 +136,16 @@ pnpm dev:api
 pnpm dev:web
 ```
 
-Open **<http://localhost:3000>**. Swagger lives at <http://localhost:4000/api/docs>; liveness at `/api/v1/healthz`, readiness at `/api/v1/readyz`.
+Open **<http://localhost:3000>** and sign in as `admin.a@societyos.dev` (see [Demo accounts](#demo-accounts)). Swagger lives at <http://localhost:4000/api/docs>; liveness at `/api/v1/healthz`, readiness at `/api/v1/readyz`.
+
+**First five minutes.** Sign in as the Palm Grove admin and scan the command view, enroll an authenticator app when prompted, then open `/kiosk` and enter PIN `123456` to verify the seeded pass. Sign in as `resident.a1@societyos.dev` to issue a pass of your own.
+
+| Symptom | Fix |
+| --- | --- |
+| `Cannot connect to the Docker daemon` | Start Docker Desktop, then re-run `pnpm dev:setup`. |
+| `port is already allocated` for 5432, 6379 or 1883 | Another service owns the port. Find it with `lsof -nP -iTCP:5432 -sTCP:LISTEN` and stop it. |
+| `DATABASE_URL is required` | The API environment file is missing. Run `cp .env.example apps/api/.env`. |
+| Prisma cannot reach the database | Run `docker compose ps`; all three services should be `healthy`. |
 
 The seed is idempotent. It refreshes the demo tenants, people, structure, pass fixtures and device credentials on every run, so rehearsals start from the same state. It prints the simulator token and command secret at the end.
 
