@@ -107,6 +107,9 @@ jobs:
       - name: Docs links
         run: pnpm docs:check
 
+      - name: Setup script tests
+        run: pnpm test:scripts
+
       - name: Typecheck
         run: pnpm typecheck
 
