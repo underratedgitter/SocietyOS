@@ -8,6 +8,10 @@ All notable changes to SocietyOS are recorded here. The project follows
 
 ### Added
 
+- `pnpm dev:setup` sets up a local environment in one command, and `pnpm preflight` checks Node,
+  pnpm, the Docker daemon, busy ports and env files with a fix for each problem. The API now says
+  how to create `apps/api/.env` when `DATABASE_URL` is missing.
+
 - Residents created by a CSV import can now sign in. Approving one queues an invite (email, and
   SMS when they have a phone) with a single-use link that expires after 48 hours.
   `POST /auth/set-password` redeems it, and administrators can send a fresh link with
