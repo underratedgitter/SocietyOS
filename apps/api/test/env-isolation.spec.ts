@@ -18,9 +18,9 @@ describe('unit test environment isolation', () => {
     delete process.env.ISOLATION_PROBE;
   });
 
-  it('does not load a developer .env file when the config module is imported', () => {
-    jest.isolateModules(() => {
-      require('../src/config/env');
+  it('does not load a developer .env file when the config module is imported', async () => {
+    await jest.isolateModulesAsync(async () => {
+      await import('../src/config/env');
     });
 
     expect(process.env.ISOLATION_PROBE).toBeUndefined();
