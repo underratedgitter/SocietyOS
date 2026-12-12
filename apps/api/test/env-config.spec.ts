@@ -86,6 +86,11 @@ describe('loadEnv notification provider validation', () => {
     expect(() => loadEnv()).toThrow(key);
   });
 
+  it('tells a developer how to create the missing environment file', () => {
+    delete process.env.DATABASE_URL;
+    expect(() => loadEnv()).toThrow(/DATABASE_URL is required.*cp \.env\.example apps\/api\/\.env/);
+  });
+
   it('defaults the guard gate open window to 60 seconds and accepts up to 300', () => {
     expect(loadEnv().guardGateOpenWindowSeconds).toBe(60);
     resetEnvCacheForTests();
